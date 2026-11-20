@@ -150,6 +150,7 @@ const OPS_NAV = (active) => `<nav class="ops-nav">${[
   ["/studio", "Design Requests", "studio"],
   ["/prices", "Price Requests", "prices"],
   ["/inventory", "Inventory", "inventory"],
+  ["/pricing", "Prices", "pricing"],
   ["/dispatch", "Dispatch", "dispatch"],
   ["/dashboard", "Dashboard", "dashboard"],
 ].map(([href, label, key]) => `<a href="${href}"${active === key ? ' class="on"' : ""}>${label}</a>`).join("")}</nav>`;
@@ -841,6 +842,12 @@ app.post("/api/price-request", (req, res) => {
 // One line per person waiting, grouped by piece, with the price once it is known and a
 // prefilled message to everyone still owed an answer. Mail goes out from the staff
 // member's own mail client: this app holds no mail credentials and sends nothing itself.
+// Prices: the sheet-and-by-hand editor, a sibling of /inventory. It is a static page talking
+// to the /api/price-* routes in ops/lib/prices.js. Note the two near-namesakes: "/prices" below
+// is the Price Requests board, where customers ask what a piece costs. This one sets them.
+app.get("/pricing", auth, (_req, res) =>
+  res.sendFile(path.join(__dirname, "ops", "public", "pricing.html")));
+
 app.get("/prices", auth, (req, res) => {
   const rows = db.prepare("SELECT * FROM price_requests ORDER BY created_at DESC").all();
   const quotes = {};
@@ -1145,12 +1152,13 @@ app.get("/studio/:id/pattern.pdf", auth, (req, res) => {
 // where a request could reach a half-mounted app.
 (async () => {
   try {
-    const [{ mountAuth, requireShopifyAuth }, { mountInventory }, { mountDispatch }, { mountDashboard }] =
+    const [{ mountAuth, requireShopifyAuth }, { mountInventory }, { mountDispatch }, { mountDashboard }, { mountPrices }] =
       await Promise.all([
         import("./ops/lib/auth.js"),
         import("./ops/lib/inventory.js"),
         import("./ops/lib/dispatch.js"),
         import("./ops/lib/dashboard.js"),
+        import("./ops/lib/prices.js"),
       ]);
 
     // The storefront's Design Your Look form posts here from zaria.ae with no session,
@@ -1159,6 +1167,7 @@ app.get("/studio/:id/pattern.pdf", auth, (req, res) => {
     opsGate = requireShopifyAuth;
 
     mountInventory(app);
+    mountPrices(app);
     mountDashboard(app);
     mountDispatch(app);
 

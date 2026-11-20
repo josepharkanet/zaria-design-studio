@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Zaria — Prices</title>
+  <style>
+    :root { --brass:#111111; --ink:#111; --line:#ededed; --bg:#f7f6f4; --wine:#7a1f34; }
+    * { box-sizing:border-box; }
+    body { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; margin:0; background:var(--bg); color:var(--ink); }
+    .wrap { max-width:900px; margin:0 auto; padding:24px 20px 80px; }
+    .topnav { display:flex; gap:6px; margin-bottom:22px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+    .topnav a { padding:10px 16px; text-decoration:none; color:#777; font-size:14px; font-weight:600; border-bottom:2px solid transparent; margin-bottom:-1px; }
+    .topnav a.on { color:var(--brass); border-bottom-color:var(--brass); }
+    h1 { font-weight:600; letter-spacing:.02em; margin:0 0 4px; }
+    .sub { color:#777; margin:0 0 20px; font-size:14px; }
+    .card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:22px; margin-bottom:18px; }
+    .cardh { margin:0 0 4px; font-size:15px; font-weight:600; }
+    label { font-size:13px; font-weight:600; display:flex; justify-content:space-between; align-items:baseline; gap:10px; margin-bottom:8px; }
+    .tmpl { font-weight:500; font-size:12px; color:var(--wine); text-decoration:none; border-bottom:1px solid currentColor; }
+    .hint { font-size:12px; color:#999; margin:6px 0 0; }
+    input[type=file] { width:100%; padding:10px; border:1px solid var(--line); border-radius:8px; background:#fff; font-size:14px; }
+    .searchrow { display:flex; gap:10px; margin-top:14px; }
+    .searchrow input { flex:1; padding:10px 12px; border:1px solid var(--line); border-radius:8px; font-size:14px; }
+    .num { width:96px; padding:7px 9px; border:1px solid var(--line); border-radius:6px; font-size:13px; text-align:right; }
+    button { background:var(--ink); color:#fff; border:0; border-radius:8px; padding:12px 24px; font-size:14px; font-weight:600; letter-spacing:.04em; cursor:pointer; }
+    button.secondary { background:#fff; color:var(--ink); border:1px solid var(--ink); }
+    button:disabled { opacity:.5; cursor:not-allowed; }
+    .mini { padding:7px 14px; font-size:12px; }
+    .btns { display:flex; gap:12px; margin-top:18px; flex-wrap:wrap; }
+    table { width:100%; border-collapse:collapse; font-size:13px; margin-top:12px; }
+    th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); vertical-align:middle; }
+    th { font-size:11px; letter-spacing:.06em; text-transform:uppercase; color:#999; font-weight:600; }
+    td.r, th.r { text-align:right; }
+    .scrollbox { max-height:320px; overflow:auto; }
+    .note { font-size:13px; color:#555; background:#fbf7f8; border:1px solid #f0e2e6; border-radius:8px; padding:12px 14px; margin:0 0 18px; }
+    .warn { background:#fdf6ec; border-color:#f0e0c0; color:#8a6d3b; }
+    .err { background:#fdeeee; border-color:#f3cccc; color:#9b2c2c; }
+    .unit { font-size:11px; color:#999; }
+    .agreelbl { display:flex; align-items:center; gap:9px; font-weight:500; font-size:13px; margin:14px 0 0; cursor:pointer; }
+    .agreelbl input { width:16px; height:16px; accent-color:var(--wine); }
+    .muted { color:#999; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <nav class="topnav">
+    <a href="/studio">Design Requests</a>
+    <a href="/prices">Price Requests</a>
+    <a href="/inventory">Inventory</a>
+    <a href="/pricing" class="on">Prices</a>
+    <a href="/dispatch">Dispatch</a>
+    <a href="/dashboard">Dashboard</a>
+  </nav>
+
+  <h1>Prices</h1>
+  <p class="sub">Set the selling price and the price it is marked down from, by sheet or one at a time.</p>
+
+  <p class="note"><strong>Cloth is priced per metre here</strong>, the same way the master file does it, even though the shop sells it in half metres. Type 390 against a bolt and it sells at 390 a metre. Everything else is priced each.</p>
+
+  <div class="card">
+    <h2 class="cardh">By sheet</h2>
+    <p class="hint" style="margin-bottom:14px">Download the sheet, fill in <strong>New price</strong> or <strong>New was-price</strong> on the rows you want to change, and leave the rest blank. Write <strong>none</strong> in the was-price to take an item off sale.</p>
+    <label for="file">Upload the edited sheet <a class="tmpl" href="/api/price-template.xlsx">Download the sheet</a></label>
+    <input id="file" type="file" accept=".xlsx,.xls" />
+    <div class="btns">
+      <button id="preview" class="secondary">Dry run</button>
+      <button id="apply" disabled>Apply the changes</button>
+    </div>
+    <div id="out"></div>
+  </div>
+
+  <div class="card">
+    <h2 class="cardh">One at a time</h2>
+    <p class="hint">Search by name, item code or barcode.</p>
+    <div class="searchrow">
+      <input id="q" placeholder="e.g. A17098-V101, or Royal Dahlia" />
+      <button id="find" class="secondary mini">Find</button>
+    </div>
+    <div id="results"></div>
+  </div>
+</div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const dhs = (n) => n == null ? '<span class="muted">—</span>' : Number(n).toFixed(2);
+let lastFile = null;
+
+function say(html, cls) { $('#out').innerHTML = '<p class="note ' + (cls || '') + '" style="margin-top:18px">' + html + '</p>'; }
+
+async function send(url, form) {
+  const r = await fetch(url, { method: 'POST', body: form });
+  const j = await r.json().catch(() => ({ error: 'The server did not answer properly.' }));
+  if (!r.ok) throw new Error(j.error || ('Error ' + r.status));
+  return j;
+}
+
+$('#preview').addEventListener('click', async () => {
+  const f = $('#file').files[0];
+  if (!f) return say('Choose the sheet first.', 'warn');
+  lastFile = f;
+  say('Reading the sheet…');
+  try {
+    const fd = new FormData(); fd.append('file', f);
+    const j = await send('/api/price-preview', fd);
+    let h = '<p class="note">' + j.counts.changes + ' price(s) would change. '
+      + j.counts.untouched + ' row(s) left blank and untouched'
+      + (j.counts.unmatched ? ', <strong>' + j.counts.unmatched + ' code(s) matched nothing</strong>' : '') + '.</p>';
+    if (j.counts.suspect) {
+      h += '<p class="note err"><strong>' + j.counts.suspect + ' row(s) have a was-price below the price</strong>, which reads as a rise rather than a sale: '
+        + j.suspectSample.map(s => esc(s.code)).join(', ') + '. Tick the box below if that is really intended.</p>';
+    }
+    if (j.sample.length) {
+      h += '<div class="scrollbox"><table><thead><tr><th>Code</th><th>Item</th><th class="r">Price</th><th class="r">Was</th></tr></thead><tbody>'
+        + j.sample.map(s => '<tr><td>' + esc(s.code) + '</td><td>' + esc(s.name) + ' <span class="unit">' + esc(s.unit) + '</span></td>'
+          + '<td class="r">' + dhs(s.from) + ' → <strong>' + dhs(s.to) + '</strong></td>'
+          + '<td class="r">' + dhs(s.wasFrom) + ' → <strong>' + dhs(s.wasTo) + '</strong></td></tr>').join('')
+        + '</tbody></table></div>';
+    }
+    if (j.unmatchedSample.length) h += '<p class="note warn">Not found: ' + j.unmatchedSample.map(esc).join(', ') + '</p>';
+    if (j.counts.suspect) h += '<label class="agreelbl"><input type="checkbox" id="allow"> Yes, apply those rows too</label>';
+    $('#out').innerHTML = h;
+    $('#apply').disabled = j.counts.changes === 0;
+  } catch (e) { say(esc(e.message), 'err'); }
+});
+
+$('#apply').addEventListener('click', async () => {
+  const f = $('#file').files[0] || lastFile;
+  if (!f) return say('Choose the sheet first.', 'warn');
+  if (!confirm('Write these prices to the live shop?')) return;
+  $('#apply').disabled = true;
+  say('Writing…');
+  try {
+    const fd = new FormData(); fd.append('file', f);
+    if ($('#allow') && $('#allow').checked) fd.append('allowSuspect', 'yes');
+    const j = await send('/api/price-apply', fd);
+    let h = '<p class="note"><strong>' + j.updated + ' of ' + j.attempted + ' updated.</strong>'
+      + (j.failed.length ? ' ' + j.failed.length + ' failed.' : '') + '</p>';
+    if (j.failed.length) h += '<p class="note err">' + j.failed.slice(0, 10).map(x => esc(x.code) + ': ' + esc(x.error)).join('<br>') + '</p>';
+    $('#out').innerHTML = h;
+  } catch (e) { say(esc(e.message), 'err'); $('#apply').disabled = false; }
+});
+
+async function find() {
+  const q = $('#q').value.trim();
+  if (!q) return;
+  $('#results').innerHTML = '<p class="note">Looking…</p>';
+  try {
+    const r = await fetch('/api/price-search?q=' + encodeURIComponent(q));
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || 'Search failed.');
+    if (!j.items.length) return $('#results').innerHTML = '<p class="note warn">Nothing matched that.</p>';
+    $('#results').innerHTML = '<div class="scrollbox"><table><thead><tr><th>Item</th><th class="r">Price</th><th class="r">Was</th><th></th></tr></thead><tbody>'
+      + j.items.map((it, i) => '<tr data-i="' + i + '">'
+        + '<td>' + esc(it.title) + (it.variantTitle ? ' <span class="unit">' + esc(it.variantTitle) + '</span>' : '')
+        + '<br><span class="unit">' + esc(it.sku || it.barcode) + ' · ' + esc(it.unitLabel) + '</span></td>'
+        + '<td class="r"><input class="num p" type="number" step="0.01" min="0" value="' + (it.price == null ? '' : Number(it.price).toFixed(2)) + '"></td>'
+        + '<td class="r"><input class="num w" type="number" step="0.01" min="0" value="' + (it.was == null ? '' : Number(it.was).toFixed(2)) + '" placeholder="none"></td>'
+        + '<td class="r"><button class="mini save" data-id="' + esc(it.variantId) + '">Save</button></td></tr>').join('')
+      + '</tbody></table></div><p class="hint">Clear the was-price box to take the item off sale.</p>';
+  } catch (e) { $('#results').innerHTML = '<p class="note err">' + esc(e.message) + '</p>'; }
+}
+$('#find').addEventListener('click', find);
+$('#q').addEventListener('keydown', (e) => { if (e.key === 'Enter') find(); });
+
+$('#results').addEventListener('click', async (e) => {
+  const b = e.target.closest('.save');
+  if (!b) return;
+  const tr = b.closest('tr');
+  b.disabled = true; b.textContent = 'Saving…';
+  try {
+    const r = await fetch('/api/set-price', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        variantId: b.getAttribute('data-id'),
+        price: tr.querySelector('.p').value,
+        was: tr.querySelector('.w').value.trim() === '' ? 'none' : tr.querySelector('.w').value,
+      }),
+    });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || 'Could not save.');
+    b.textContent = 'Saved';
+  } catch (err) { b.disabled = false; b.textContent = 'Save'; alert(err.message); }
+});
+</script>
+</body>
+</html>
