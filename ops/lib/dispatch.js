@@ -879,7 +879,7 @@ function orderCreatedMs(order) {
   return Date.now();
 }
 
-async function findExistingQuiqupJob(order) {
+async function quiqupJobsForOrder(order) {
   const created = orderCreatedMs(order);
   const day = 864e5;
   // `from`/`to` filter on the date the QUIQUP JOB was created, not the date the Shopify
@@ -896,11 +896,51 @@ async function findExistingQuiqupJob(order) {
   const q = new URLSearchParams({ from, to, page: '1', per_page: '100' });
   const d = await quiqup('GET', '/orders?' + q.toString());
   const rows = (d && (d.results || d.orders || d.data)) || [];
+  const hits = [];
   for (const j of rows) {
     const ref = String(j.partner_order_id || j.partner_reference || '').toLowerCase().trim();
-    if (ref && wanted.has(ref)) return { id: j.id, state: j.state || j.status || '', ref: j.partner_order_id };
+    if (ref && wanted.has(ref)) hits.push({ id: j.id, state: j.state || j.status || '', ref: j.partner_order_id });
   }
-  return null;
+  return hits;
+}
+
+// A cancelled job is not a job. It must not block a re-booking, and when the buttons go
+// looking for "the" job for an order they want the one still running, not yesterday's
+// cancelled attempt. #1004 carries two jobs, both cancelled, and got both wrong before.
+const QUIQUP_DEAD = /^(cancelled|canceled)$/i;
+
+// Used by the booking guard: only a LIVE job may stop a second booking.
+async function findExistingQuiqupJob(order) {
+  const hits = await quiqupJobsForOrder(order);
+  return hits.find((j) => !QUIQUP_DEAD.test(j.state)) || null;
+}
+
+// Cancel, Label and Track all read db.courier, which only ever knew the jobs THIS app
+// booked. The Quiqup Shopify app books jobs of its own, so on every one of those orders
+// three of the four buttons answered "No courier booking for this order" and the operator
+// was sent to Quiqdash. Ask Quiqup for the job by order number instead, adopt it into
+// db.courier, and the buttons work whoever did the booking.
+async function courierRecord(order, key) {
+  db.courier = db.courier || {};
+  const rec = db.courier[key];
+  if (rec && rec.awb) return rec;
+  let hits = [];
+  try { hits = await quiqupJobsForOrder(order || { name: key }); }
+  catch (e) { console.error('[dispatch] courier lookup failed for ' + key + ':', e.message || e); return null; }
+  if (!hits.length) return null;
+  // Prefer the job still running; with nothing running, the newest one, so Track and
+  // Label can still show a parcel that has already been cancelled or delivered. Quiqup
+  // does not return the list in any order worth trusting, so go by the id.
+  const newest = hits.slice().sort((a, b) => Number(b.id) - Number(a.id))[0];
+  const pick = hits.find((j) => !QUIQUP_DEAD.test(j.state)) || newest;
+  const adopted = {
+    awb: String(pick.id), status: pick.state || '', at: new Date().toISOString(),
+    live: quiqupLive(), adopted: true,
+  };
+  db.courier[key] = adopted;
+  saveDb(db);
+  console.log('[dispatch] adopted Quiqup job ' + pick.id + ' (' + pick.state + ') for ' + key + ': this app did not book it');
+  return adopted;
 }
 
 // Ask Quiqup where each parcel is, and email the customer when the answer changes.
@@ -1100,11 +1140,15 @@ export function mountDispatch(app) {
         const rec = db.courier[key];
         let emailed = !!rec.notified, emailError = '';
         // If the dispatch email never went out (scopes added later, say), retry it now.
-        if (!rec.notified) {
+        // Not for an ADOPTED job: that record appeared because someone pressed Track or
+        // Label, and a look must never turn into "your order has shipped" landing in a
+        // customer's inbox. For those, the operator uses the Notify picker on purpose.
+        if (rec.adopted) emailError = 'This job was booked outside this app. Use the Notify picker to tell the customer.';
+        else if (!rec.notified) {
           try { const note = await notifyDispatched(norm, rec.awb); emailed = note.ok; emailError = note.error || ''; if (note.ok) { rec.notified = true; saveDb(db); } }
           catch (e) { emailError = String(e.message || e); }
         }
-        return res.json({ awb: rec.awb, cached: true, emailed, emailError, live: quiqupLive() });
+        return res.json({ awb: rec.awb, cached: true, adopted: !!rec.adopted, emailed, emailError, live: quiqupLive() });
       }
       // Guard against the Quiqup Shopify app having booked the same order already.
       // ?force=1 is the operator's override once they have looked and decided.
@@ -1141,15 +1185,19 @@ export function mountDispatch(app) {
     try {
       const order = await orderByName(req.params.name);
       if (!order) return res.status(404).json({ error: 'Order not found' });
-      const key = normalize(order, '', '').name;
-      db.courier = db.courier || {};
-      const rec = db.courier[key];
-      if (!rec || !rec.awb) return res.status(404).json({ error: 'No courier booking on record for this order.' });
+      const norm = normalize(order, '', '');
+      const key = norm.name;
+      const rec = await courierRecord(norm, key);
+      if (!rec || !rec.awb) return res.status(404).json({ error: 'Quiqup has no job for this order, so there is nothing to cancel.' });
       let result;
       try {
         result = await quiqupCancel(rec.awb);
       } catch (e) {
-        return res.status(409).json({ error: String(e.message || e) + ' — once a job is out for collection it can only be cancelled in Quiqdash.' });
+        // Quiqup refuses while a driver is assigned for the CURRENT collection window.
+        // That is temporary, not final: the same call succeeded on three jobs the moment
+        // the 19:37 cut-off passed. Say so, instead of sending the operator to Quiqdash,
+        // where the Cancel dialog fails silently for the same reason.
+        return res.status(409).json({ error: String(e.message || e) + ' \u2014 Quiqup refuses this while a driver is assigned for the current collection window. Try again after the cut-off.' });
       }
       delete db.courier[key];
       saveDb(db);
@@ -1161,9 +1209,10 @@ export function mountDispatch(app) {
   app.get('/dispatch/courier/:name/label', async (req, res) => {
     try {
       const order = await orderByName(req.params.name).catch(() => null);
-      const key = order ? normalize(order, '', '').name : ('#' + String(req.params.name).replace(/^#/, ''));
-      const rec = (db.courier || {})[key];
-      if (!rec || !rec.awb) return res.status(404).send('No courier booking for this order yet. Book it first.');
+      const norm = order ? normalize(order, '', '') : null;
+      const key = norm ? norm.name : ('#' + String(req.params.name).replace(/^#/, ''));
+      const rec = await courierRecord(norm, key);
+      if (!rec || !rec.awb) return res.status(404).send('Quiqup has no job for this order yet. Book it first.');
       const pdf = await quiqupLabel(rec.awb);
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('Content-Disposition', `inline; filename="Quiqup-${rec.awb}.pdf"`);
@@ -1175,9 +1224,10 @@ export function mountDispatch(app) {
   app.get('/dispatch/courier/:name/track', async (req, res) => {
     try {
       const order = await orderByName(req.params.name).catch(() => null);
-      const key = order ? normalize(order, '', '').name : ('#' + String(req.params.name).replace(/^#/, ''));
-      const rec = (db.courier || {})[key];
-      if (!rec || !rec.awb) return res.status(404).json({ error: 'No courier booking for this order.' });
+      const norm = order ? normalize(order, '', '') : null;
+      const key = norm ? norm.name : ('#' + String(req.params.name).replace(/^#/, ''));
+      const rec = await courierRecord(norm, key);
+      if (!rec || !rec.awb) return res.status(404).json({ error: 'Quiqup has no job for this order.' });
       const data = await quiqupTrack(rec.awb);
       res.json(Object.assign({ awb: rec.awb }, data));
     } catch (e) { res.status(500).json({ error: String(e.message || e) }); }
