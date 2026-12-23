@@ -1397,7 +1397,7 @@ const CSS = `
 .title{font-size:18px;font-weight:500;letter-spacing:.3em;margin-right:-.3em;text-transform:uppercase;color:var(--ink);line-height:1.3;margin-bottom:10px}
 table.meta{margin-left:auto;border-collapse:collapse;font-size:10px}
 table.meta td{color:var(--muted);text-align:right;padding:1px 14px 1px 0;letter-spacing:.1em;text-transform:uppercase;font-size:11px;white-space:nowrap}
-table.meta th{text-align:left;font-weight:500;padding:1px 0;white-space:nowrap;font-size:14px;letter-spacing:.02em}
+table.meta th{text-align:right;font-weight:500;padding:1px 0;white-space:nowrap;font-size:14px;letter-spacing:.02em}
 .parties{display:flex;justify-content:space-between;align-items:flex-end;gap:30px;margin:20px 0 0}
 .bill{line-height:1.5}.bill strong{display:block;font-family:'Playfair Display',Georgia,serif;font-weight:500;font-size:21px;letter-spacing:.01em;line-height:1.35;margin:2px 0 5px}
 .bill div{font-size:15px;color:#222}
