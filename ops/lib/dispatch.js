@@ -4,6 +4,7 @@
 // Mounted into the Inventory & Dispatch app (reuses its Shopify token via gql()).
 import crypto from 'node:crypto';
 import express from 'express';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -227,6 +228,7 @@ const ORDER_FIELDS = `
   email customer{ displayName email }
   customAttributes{ key value }
   lineItems(first:100){ nodes{ title quantity
+    image{ url(transform:{ maxWidth:480, maxHeight:680 }) }
     variant{ barcode sku product{
       tags
       brandRef: metafield(namespace:"custom",key:"brand"){ reference{ ... on Metaobject{ field(key:"name"){ value } } } }
@@ -301,7 +303,7 @@ function normalize(order, invoiceNo, invoiceDate) {
       // Allocations cover BOTH per-line and order-level discounts, so they are the single
       // source of truth; deriving it from discountedTotalSet alone misses voucher codes.
       const lineDiscount = allocated > 0 ? allocated : Math.max(0, orig - m(li.discountedTotalSet));
-      return { barcode: v.barcode || '', sku: v.sku || '', brand: brandName, title: li.title, quantity: li.quantity,
+      return { barcode: v.barcode || '', sku: v.sku || '', brand: brandName, title: li.title, quantity: li.quantity, image: li.image?.url || '',
         is_fabric: (p.tags || []).includes('Fabric'),
         unit_price: m(li.originalUnitPriceSet), discount: lineDiscount };
     }),
@@ -342,11 +344,17 @@ function computeLine(li) {
   // was ordered, and it was read as a four-metre order. Both columns are therefore printed
   // in metres, which multiply out to the same amount: 2.00 m x 100.00 = 200.00.
   const isFabric = li.is_fabric === true;
-  return { barcode: code, brand: li.brand || '', title: li.title || '', qty, unit: Number(li.unit_price || 0), isCharge,
+  return { barcode: code, image: li.image || '', brand: li.brand || '', title: li.title || '', qty, unit: Number(li.unit_price || 0), isCharge,
     isFabric, qtyShown: isFabric ? qty / 2 : qty, qtyUnit: isFabric ? 'm' : (qty === 1 ? 'pc' : 'pcs'),
     unitShown: isFabric ? Number(li.unit_price || 0) * 2 : Number(li.unit_price || 0),
     discPct: gross0 > 0 ? (Number(li.discount || 0) / gross0) * 100 : 0, gross: gross0, amount };
 }
+
+// The picture is what tells two near-identical fabrics apart, for the person packing and for
+// the customer reading the invoice. It is the photograph Shopify froze on the order line, so
+// a later change to the product page does not alter a document already issued.
+const linePic = (l) => (l.image ? `<img src="${esc(l.image)}" alt="">` : '');
+const lineCode = (code) => (code ? `<span class="li-code"><svg class="prod-barcode" data-barcode="${esc(code)}"></svg><span class="bc-num">${esc(code)}</span></span>` : '');
 
 function renderInvoice(order) {
   const cur = order.currency || 'AED';
@@ -361,22 +369,22 @@ function renderInvoice(order) {
   const codes = (order.discount_codes || []).join(', ');
   const totalQty = qtySummary(lines.filter((l) => !l.isCharge));
   const sa = order.shipping_address || {};
-  const addr = [sa.address1, sa.address2, [sa.city, sa.province].filter(Boolean).join(', '), sa.country, sa.phone].filter(Boolean);
-  const rows = lines.map((l) => `<tr><td class="bc-cell">${l.barcode ? `<svg class="prod-barcode" data-barcode="${esc(l.barcode)}"></svg><span class="bc-num">${esc(l.barcode)}</span>` : ''}</td><td class="desc">${l.brand ? `<span class="li-brand">${esc(l.brand)}</span>` : ''}${esc(l.title)}</td><td class="r">${l.isCharge ? '' : `${l.qtyShown.toFixed(2)} <span class="qty-uom">(${l.qtyUnit})</span>`}</td><td class="r">${l.isCharge ? '' : n2(l.unitShown)}</td><td class="r">${money(l.gross, cur)}</td></tr>`).join('');
-  const shipRow = shipGross > 0 ? `<tr><td class="mono"></td><td class="desc">Shipping</td><td class="r">1.00</td><td class="r">${n2(shipGross)}</td><td class="r">${money(shipGross, cur)}</td></tr>` : '';
+  const addr = [sa.address1, sa.address2, [...new Set([sa.city, sa.province, sa.country].filter(Boolean))].join(', '), sa.phone].filter(Boolean);
+  const rows = lines.map((l) => `<tr><td class="pic">${linePic(l)}</td><td class="desc">${l.brand ? `<span class="li-brand">${esc(l.brand)}</span>` : ''}${esc(l.title)}${lineCode(l.barcode)}</td><td class="r">${l.isCharge ? '' : `${l.qtyShown.toFixed(2)} <span class="qty-uom">(${l.qtyUnit})</span>`}</td><td class="r">${l.isCharge ? '' : n2(l.unitShown)}</td><td class="r">${money(l.gross, cur)}</td></tr>`).join('');
+  const shipRow = shipGross > 0 ? `<tr><td class="pic"></td><td class="desc">Shipping</td><td class="r">1.00</td><td class="r">${n2(shipGross)}</td><td class="r">${money(shipGross, cur)}</td></tr>` : '';
   const logo = logoDataUri();
   return `<section class="doc invoice">
   <header class="inv-head">
     <div class="brand">${logo ? `<img class="logo" src="${logo}" alt="Zaria">` : `<div class="wordmark">Zaria</div>`}
-      <div class="legal"><strong>${esc(COMPANY.legal)}</strong><br>${esc(COMPANY.addr1)}<br>${esc(COMPANY.addr2)}</div></div>
+      <div class="legal"><strong>${esc(COMPANY.legal)}</strong><div>${esc(COMPANY.addr1)}</div><div>${esc(COMPANY.addr2)}</div></div></div>
     <div class="title-box"><div class="title">INVOICE</div>
       <table class="meta"><tr><td>Invoice No</td><th>${esc(order.invoice_no || '')}</th></tr><tr><td>Invoice Date</td><th>${esc(order.invoice_date || '')}</th></tr><tr><td>Order Ref</td><th>${esc(order.name || '')}</th></tr><tr><td>Payment</td><th>${esc(order.payment || '')}</th></tr></table><svg class="barcode inv-barcode" preserveAspectRatio="none" data-barcode="${esc((order.name || '').replace('#', '') || order.invoice_no || '')}"></svg></div>
   </header>
   <div class="parties"><div class="bill"><div class="lbl">Bill To</div><strong>${esc(sa.name || 'Walk-in Customer')}</strong>${addr.map((x) => `<div>${esc(x)}</div>`).join('')}</div><div class="qty-note">Total Quantity: ${totalQty}</div></div>
-  <table class="items"><thead><tr><th>Barcode</th><th class="desc">Description</th><th class="r">Qty</th><th class="r">Unit Price</th><th class="r">Amount</th></tr></thead><tbody>${rows}${shipRow}</tbody></table>
-  <div class="foot-grid"><div class="words"><div class="lbl">Total amount in words</div><div class="words-val">${esc(amountInWords(total))}</div><div class="inv-note">This is a system-generated invoice and requires no signature.<br>For terms &amp; conditions, visit ${esc(COMPANY.web)}/terms</div></div>
+  <table class="items"><thead><tr><th class="pic">Item</th><th class="desc">Description</th><th class="r">Qty</th><th class="r">Unit Price</th><th class="r">Amount</th></tr></thead><tbody>${rows}${shipRow}</tbody></table>
+  <div class="foot-grid"><div class="words"><div class="lbl">Total amount in words</div><div class="words-val">${esc(amountInWords(total))}</div></div>
     <table class="totals">${discTotal > 0.004 ? `<tr><td>Subtotal</td><th>${money(subtotal, cur)}</th></tr><tr class="disc"><td>Discount${codes ? ` <span class="disc-code">${esc(codes)}</span>` : ''}</td><th>&minus;${money(discTotal, cur)}</th></tr>` : ''}<tr class="grand"><td>Total</td><th>${money(total, cur)}</th></tr></table></div>
-  <div class="inv-bottom"><div class="inv-thanks">Thank you for choosing Zaria</div>
+  <div class="inv-bottom"><div class="inv-note">This is a system-generated invoice and requires no signature. For terms &amp; conditions, visit ${esc(COMPANY.web)}/terms</div><div class="inv-thanks">Thank you for choosing Zaria</div>
   <footer class="inv-foot">${[COMPANY.web, COMPANY.email, COMPANY.phone].filter(Boolean).map(esc).join(' &nbsp;·&nbsp; ')}</footer></div>
 </section>`;
 }
@@ -406,7 +414,10 @@ function renderPickupSlip(order) {
     return !(!code && /\b(fee|charge|surcharge|cod|handling|delivery|tip|gratuity)\b/i.test(li.title || ''));
   });
   const totalQty = qtySummary(items);
-  const rows = items.map((l, i) => `<tr><td class="c">${i + 1}</td><td class="pk-brand">${esc(l.brand || '')}</td><td class="desc">${esc(l.title || '')}</td><td class="mono">${esc(l.sku || '')}</td><td class="pk-bc">${l.barcode ? `<svg class="prod-barcode" data-barcode="${esc(l.barcode)}"></svg><span class="bc-num">${esc(l.barcode)}</span>` : (l.sku ? `<span class="bc-num">${esc(l.sku)}</span>` : '')}</td><td class="c pk-qty">${l.is_fabric ? `${(Number(l.quantity || 1) / 2).toFixed(2)} m` : Number(l.quantity || 1)}</td><td class="c"><span class="pk-box"></span></td></tr>`).join('');
+  const rows = items.map((l, i) => {
+    const code = l.barcode || l.sku || '';
+    return `<tr><td class="c pk-n">${i + 1}</td><td class="pic">${linePic(l)}</td><td class="desc">${l.brand ? `<span class="li-brand">${esc(l.brand)}</span>` : ''}${esc(l.title || '')}${l.sku && l.sku !== code ? `<span class="pk-sku">SKU ${esc(l.sku)}</span>` : ''}${lineCode(code)}</td><td class="c pk-qty">${l.is_fabric ? `${(Number(l.quantity || 1) / 2).toFixed(2)} m` : Number(l.quantity || 1)}</td><td class="c"><span class="pk-box"></span></td></tr>`;
+  }).join('');
   const logo = logoDataUri();
   return `<section class="doc pickup">
   <header class="pk-head">
@@ -414,7 +425,7 @@ function renderPickupSlip(order) {
     <div class="title-box"><div class="title">PICKUP SLIP</div>
       <table class="meta"><tr><td>Order</td><th>${esc(order.name || '')}</th></tr><tr><td>Date</td><th>${esc(order.invoice_date || order.created_at || '')}</th></tr><tr><td>Customer</td><th>${esc(sa.name || '')}</th></tr><tr><td>Total</td><th>${totalQty}</th></tr>${order.gift_wrap ? '<tr><td>Gift wrap</td><th class="pk-gift">YES</th></tr>' : ''}</table></div>
   </header>
-  <table class="items pk-items"><thead><tr><th class="c">#</th><th>Brand</th><th class="desc">Product</th><th>SKU</th><th>Barcode</th><th class="c">Qty</th><th class="c">Picked</th></tr></thead><tbody>${rows}</tbody></table>
+  <table class="items pk-items"><thead><tr><th class="c">#</th><th class="pic">Item</th><th class="desc">Product</th><th class="c">Qty</th><th class="c">Picked</th></tr></thead><tbody>${rows}</tbody></table>
   <div class="pk-foot"><span>Picked by ______________________</span><span>Checked by ______________________</span><span>${esc(order.name || '')}</span></div>
 </section>`;
 }
@@ -473,7 +484,8 @@ function renderPrintPage(order) {
 <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
 <script>document.querySelectorAll('svg.barcode,svg.prod-barcode').forEach(function(el){var p=el.classList.contains('prod-barcode');try{JsBarcode(el,el.getAttribute('data-barcode')||'',{format:'CODE128',displayValue:false,margin:0,height:p?26:54,width:p?1.2:2});}catch(e){}});
 var docBase=${JSON.stringify(docName)};
-function printSel(c){var pg=document.getElementById('dynpage')||document.head.appendChild(Object.assign(document.createElement('style'),{id:'dynpage'}));pg.textContent='@page{size:'+(c==='invoice'||c==='pickup'?'A4':c==='card'?'126mm 97mm':'105mm 148mm')+';margin:0}';document.title=docBase+(c==='label'?' - Label':c==='card'?' - Card':c==='pickup'?' - Pickup Slip':'');document.body.classList.add('only-'+c);window.print();setTimeout(function(){document.body.classList.remove('only-'+c);document.title=docBase;},300);}
+function whenPics(cb){var p=[].slice.call(document.images).filter(function(i){return !i.complete;}),n=p.length,d=false;function fin(){if(!d){d=true;cb();}}if(!n)return cb();p.forEach(function(i){i.onload=i.onerror=function(){if(!--n)fin();};});setTimeout(fin,8000);}
+function printSel(c){var pg=document.getElementById('dynpage')||document.head.appendChild(Object.assign(document.createElement('style'),{id:'dynpage'}));pg.textContent='@page{size:'+(c==='invoice'||c==='pickup'?'A4':c==='card'?'126mm 97mm':'105mm 148mm')+';margin:0}';document.title=docBase+(c==='label'?' - Label':c==='card'?' - Card':c==='pickup'?' - Pickup Slip':'');document.body.classList.add('only-'+c);whenPics(function(){window.print();setTimeout(function(){document.body.classList.remove('only-'+c);document.title=docBase;},300);});}
 function pickCard(k){document.querySelectorAll('.card').forEach(function(c){c.classList.toggle('on',c.getAttribute('data-tpl')===k);});document.querySelectorAll('.cardpick-btn').forEach(function(b){b.classList.toggle('on',b.getAttribute('data-tpl')===k);});}
 var orderName=${JSON.stringify(order.name || '')};
 function openPdf(b64){try{var bin=atob(b64),arr=new Uint8Array(bin.length);for(var i=0;i<bin.length;i++)arr[i]=bin.charCodeAt(i);var url=URL.createObjectURL(new Blob([arr],{type:'application/pdf'}));window.open(url,'_blank');}catch(e){alert('Could not open label PDF: '+e);}}
@@ -502,7 +514,7 @@ function bookCourier(btn){
     if(!d.live)btn.textContent+=' (staging)';
     var warn=d.emailed?'':'\\n\\nNote: the customer dispatch email was NOT sent'+(d.emailError?' ('+d.emailError+')':'')+'.';
     if(d.cached){alert('Already booked. Job '+d.awb+'.'+warn);}else if(warn){alert('Booked job '+d.awb+'.'+warn);}
-    window.open(courierUrl('/label'),'_blank');
+    if(!window.open(courierUrl('/label'),'_blank'))alert('Your browser blocked the label tab. Press Quiqup Label to open it.');
   }).catch(function(e){alert('Quiqup request failed: '+e);btn.disabled=false;btn.textContent=t;});
 }
 function cancelCourier(btn){
@@ -608,7 +620,7 @@ function renderHome(orders, err) {
   }).join('');
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dispatch — Invoices & Labels</title><style>${HOME_CSS}</style></head><body>
-<div class="wrap">
+<div class="wrap wrap-wide">
   ${NAV('dispatch')}
   <h1>Dispatch</h1><p class="sub">Open one order to print its <b>invoice and shipping label</b>, or tick several and print them together.</p>
   <form class="search" onsubmit="window.open('/dispatch/o/'+encodeURIComponent(this.q.value.replace('#','')),'_blank');this.q.value='';return false">
@@ -624,11 +636,14 @@ function renderHome(orders, err) {
 </div>
 <script>
   var boxes=function(){return [].slice.call(document.querySelectorAll('.sel'));};
+  // Select all means the orders on screen. It used to tick the ones a filter had hidden too,
+  // and the next page can book a driver for everything ticked.
+  var shown=function(){return boxes().filter(function(b){return b.closest('.row').style.display!=='none';});};
   function update(){var n=boxes().filter(function(b){return b.checked;}).length;
     document.getElementById('selcount').textContent=n+' selected';
     var b=document.getElementById('printsel');b.disabled=!n;b.textContent=(n?'Print selected ('+n+')':'Print selected')+' ↗';
-    var all=document.getElementById('selall');all.checked=n>0&&n===boxes().length;}
-  document.getElementById('selall').addEventListener('change',function(e){boxes().forEach(function(b){b.checked=e.target.checked;});update();});
+    var all=document.getElementById('selall');all.checked=n>0&&n===shown().length;}
+  document.getElementById('selall').addEventListener('change',function(e){shown().forEach(function(b){b.checked=e.target.checked;});update();});
   document.addEventListener('change',function(e){if(e.target.classList.contains('sel'))update();});
   function printSelected(){var ids=boxes().filter(function(b){return b.checked;}).map(function(b){return b.value;});
     if(ids.length)window.open('/dispatch/print?o='+encodeURIComponent(ids.join(',')),'_blank');}
@@ -667,6 +682,9 @@ function renderHome(orders, err) {
 
   // Every customer-facing stage of an order, driven from the row. Picking one writes the
   // stage to Shopify, which sends its own branded email; the board never sends mail itself.
+  // This script sits inside a template literal, so a line break in a string here must be
+  // written with TWO backslashes. One backslash puts a real line break inside the quotes,
+  // the browser refuses the whole script, and every control on the page goes dead at once.
   var STNOTE={
     ${Object.entries(STATUSES).map(([k, v]) => `${k}: ${JSON.stringify(v.note)}`).join(',\n    ')}
   };
@@ -675,14 +693,14 @@ function renderHome(orders, err) {
     var key=sel.value; if(!key)return;
     var name=sel.getAttribute('data-order');
     var label=sel.options[sel.selectedIndex].text;
-    if(!confirm('Order #'+name+' \u2014 '+label+'?\n\n'+(STNOTE[key]||'')+'\n\nThe customer is emailed by Shopify if they have an address on file.')){sel.value='';return;}
+    if(!confirm('Order #'+name+' \u2014 '+label+'?\\n\\n'+(STNOTE[key]||'')+'\\n\\nThe customer is emailed by Shopify if they have an address on file.')){sel.value='';return;}
     sel.disabled=true;
     var prev=sel.options[0].text; sel.options[0].text='Working\u2026'; sel.value='';
     fetch('/dispatch/o/'+encodeURIComponent(name)+'/status/'+encodeURIComponent(key),{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
       .then(function(r){return r.json().then(function(d){return {ok:r.ok,d:d};});})
       .then(function(res){
         sel.disabled=false; sel.options[0].text=prev; sel.value='';
-        if(!res.ok||res.d.error){alert((res.d.needsScope?'Shopify has not given the app permission for this yet.\n\n':'Could not do that.\n\n')+(res.d.error||'unknown error'));return;}
+        if(!res.ok||res.d.error){alert((res.d.needsScope?'Shopify has not given the app permission for this yet.\\n\\n':'Could not do that.\\n\\n')+(res.d.error||'unknown error'));return;}
         toast('#'+String(name)+' \u2014 '+label+(res.d.emailed?'. Customer emailed.':'. No email address on file, so nothing was sent.'));
         var row=sel.closest('.row');
         if(key==='dispatched'){row.setAttribute('data-ful','fulfilled');
@@ -714,22 +732,25 @@ function renderBulkPage(orders) {
 <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
 <script>document.querySelectorAll('svg.barcode,svg.prod-barcode').forEach(function(el){var p=el.classList.contains('prod-barcode');try{JsBarcode(el,el.getAttribute('data-barcode')||'',{format:'CODE128',displayValue:false,margin:0,height:p?26:54,width:p?1.2:2});}catch(e){}});
 var docBase=${JSON.stringify(docName)};
-function printSel(c){var pg=document.getElementById('dynpage')||document.head.appendChild(Object.assign(document.createElement('style'),{id:'dynpage'}));pg.textContent='@page{size:'+(c==='invoice'?'A4':c==='card'?'126mm 97mm':'105mm 148mm')+';margin:0}';document.title=docBase+' - '+(c==='invoice'?'Invoices':c==='label'?'Labels':'Cards');document.body.classList.add('only-'+c);window.print();setTimeout(function(){document.body.classList.remove('only-'+c);document.title=docBase;},400);}
+function whenPics(cb){var p=[].slice.call(document.images).filter(function(i){return !i.complete;}),n=p.length,d=false;function fin(){if(!d){d=true;cb();}}if(!n)return cb();p.forEach(function(i){i.onload=i.onerror=function(){if(!--n)fin();};});setTimeout(fin,8000);}
+function printSel(c){var pg=document.getElementById('dynpage')||document.head.appendChild(Object.assign(document.createElement('style'),{id:'dynpage'}));pg.textContent='@page{size:'+(c==='invoice'?'A4':c==='card'?'126mm 97mm':'105mm 148mm')+';margin:0}';document.title=docBase+' - '+(c==='invoice'?'Invoices':c==='label'?'Labels':'Cards');document.body.classList.add('only-'+c);whenPics(function(){window.print();setTimeout(function(){document.body.classList.remove('only-'+c);document.title=docBase;},400);});}
 var orderNames=${JSON.stringify(orders.map((o) => o.name || ''))};
 function openPdf(b64){try{var bin=atob(b64),arr=new Uint8Array(bin.length);for(var i=0;i<bin.length;i++)arr[i]=bin.charCodeAt(i);var url=URL.createObjectURL(new Blob([arr],{type:'application/pdf'}));window.open(url,'_blank');}catch(e){alert('Could not open label: '+e);}}
 function bulkUrl(nm,sfx){return '/dispatch/courier/'+encodeURIComponent(String(nm).replace(/^#/,''))+(sfx||'');}
 async function bookCourierBulk(btn){
   if(!confirm('Book Quiqup job(s) for '+orderNames.length+' order(s)?\\n\\nEach is released for collection.'))return;
-  var t=btn.textContent;btn.disabled=true;btn.textContent='Booking…';var ok=[],errs=[];
+  var t=btn.textContent;btn.disabled=true;btn.textContent='Booking…';var ok=[],errs=[],lab=[];
   for(var i=0;i<orderNames.length;i++){var nm=orderNames[i];
     try{var r=await fetch(bulkUrl(nm),{method:'POST'});var d=await r.json();
+      if(d.alreadyBooked)lab.push(nm);
       if(d.error){errs.push(nm+': '+d.error);continue;}
       ok.push(nm+' -> '+d.awb+(d.cached?' (already booked)':'')+(d.emailed?' [emailed]':''));
-      window.open(bulkUrl(nm,'/label'),'_blank');
+      lab.push(nm);
     }catch(e){errs.push(nm+': '+e);}}
   btn.disabled=false;btn.textContent=t;
   var parts=[];if(ok.length)parts.push('Booked: '+ok.join('; '));if(errs.length)parts.push('Errors: '+errs.join('; '));
   alert(parts.join('   |   ')||'Nothing booked.');
+  openLabels(lab);
 }
 async function cancelCourierBulk(btn){
   if(!confirm('Cancel Quiqup job(s) for '+orderNames.length+' order(s)?'))return;
@@ -742,7 +763,8 @@ async function cancelCourierBulk(btn){
   var parts=[];if(ok.length)parts.push('Cancelled: '+ok.join('; '));if(errs.length)parts.push('Errors: '+errs.join('; '));
   alert(parts.join('   |   ')||'Nothing cancelled.');
 }
-function printCourierLabelBulk(){orderNames.forEach(function(nm){window.open(bulkUrl(nm,'/label'),'_blank');});}</script>
+function openLabels(names){if(!names.length)return;var w=window.open('/dispatch/courier-labels?o='+encodeURIComponent(names.map(function(n){return String(n).replace(/^#/,'');}).join(',')),'_blank');if(!w)alert('Your browser blocked the labels tab. Press Quiqup Labels to open them.');}
+function printCourierLabelBulk(){openLabels(orderNames);}</script>
 </body></html>`;
 }
 
@@ -957,13 +979,19 @@ async function courierRecord(order, key) {
 const POLL_MINUTES = Number(process.env.QUIQUP_POLL_MINUTES || 10);
 
 async function pollCourierStatuses() {
-  const d = loadDb();
+  // The live db, never a fresh copy of the file: saving a copy would undo any invoice number
+  // handed out while Quiqup was answering, and the next ordinary save would undo the 'told'
+  // markers written here, so the customer would be emailed the same stage twice.
+  const d = db;
   const jobs = Object.entries(d.courier || {});
   if (!jobs.length) return;
   const cutoff = Date.now() - 14 * 864e5;
   let changed = false;
   for (const [orderName, rec] of jobs) {
     if (!rec || !rec.awb) continue;
+    // Booked by Quiqup's own Shopify app, which writes its own events to the Shopify
+    // fulfilment. Writing them here as well could email the customer twice.
+    if (rec.adopted) continue;
     // Nothing follows delivery or cancellation, so stop asking about those for good.
     const told = rec.told || {};
     if (told.delivered || told.cancelled) continue;
@@ -1198,9 +1226,9 @@ export function mountDispatch(app) {
         const raw = String(e.message || e);
         let says = raw;
         if (/already been assigned|assigned for (collection|delivery)/i.test(raw)) {
-          // Temporary, not final: the same call succeeded on three jobs the moment the
-          // collection cut-off passed.
-          says = 'Quiqup will not cancel this while a driver is assigned for the current collection window. Try again after the cut-off.';
+          // Not always final: on 2026-12-23 three jobs refused this in the afternoon and
+          // accepted the same call at 19:24. Why it cleared is not known, so claim nothing.
+          says = 'Quiqup will not cancel this while a driver is assigned to it. Try again later. If it still refuses, only Quiqup support can cancel it.';
         } else if (/state transition to .?cancelled|already cancelled|already canceled/i.test(raw)) {
           says = 'This job is already cancelled at Quiqup.';
         }
@@ -1210,6 +1238,43 @@ export function mountDispatch(app) {
       saveDb(db);
       res.json({ awb: rec.awb, cancelled: true, message: (result && result.message) || 'Cancelled' });
     } catch (e) { res.status(500).json({ error: String(e.message || e) }); }
+  });
+
+  // Every ticked order's label in ONE PDF. The page used to open a tab per label, and a
+  // browser allows one new tab per click: the first label appeared and the rest were blocked
+  // without a word. An order with no label gets a page saying so, never a silent gap.
+  app.get('/dispatch/courier-labels', async (req, res) => {
+    try {
+      const names = [...new Set(String(req.query.o || '').split(',').map((x) => x.trim().replace(/^#/, '')).filter(Boolean))].slice(0, 60);
+      if (!names.length) return res.status(400).send('No orders selected.');
+      const fetchOne = async (nm) => {
+        try {
+          const order = await orderByName(nm);
+          if (!order) return { nm, why: 'order not found' };
+          const norm = normalize(order, '', '');
+          const rec = await courierRecord(norm, norm.name);
+          if (!rec || !rec.awb) return { nm, why: 'Quiqup has no job for this order' };
+          return { nm, pdf: await quiqupLabel(rec.awb) };
+        } catch (e) { return { nm, why: String(e.message || e).slice(0, 90) }; }
+      };
+      const got = [];
+      for (let i = 0; i < names.length; i += 5) got.push(...await Promise.all(names.slice(i, i + 5).map(fetchOne)));
+      const out = await PDFDocument.create();
+      const font = await out.embedFont(StandardFonts.Helvetica);
+      for (const g of got) {
+        if (g.pdf) {
+          const src = await PDFDocument.load(g.pdf);
+          (await out.copyPages(src, src.getPageIndices())).forEach((pg) => out.addPage(pg));
+        } else {
+          const pg = out.addPage([298, 420]);
+          pg.drawText('#' + g.nm.replace(/[^\w-]/g, '') + '  NO LABEL', { x: 24, y: 360, size: 18, font });
+          pg.drawText(g.why.replace(/[^\x20-\x7e]/g, ' '), { x: 24, y: 334, size: 10, font, maxWidth: 250, lineHeight: 14 });
+        }
+      }
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `inline; filename="Quiqup-labels-${got.length}.pdf"`);
+      res.send(Buffer.from(await out.save()));
+    } catch (e) { res.status(500).send('Error: ' + String(e.message || e)); }
   });
 
   // Fetch the label PDF from Quiqup. A reprint, never a booking.
@@ -1249,6 +1314,7 @@ const HOME_CSS = `
 :root{--accent:${ACCENT};--ink:#111;--muted:#6a6a6a;--line:#ededed;--bg:#f7f6f4;}
 *{box-sizing:border-box}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;margin:0;background:var(--bg);color:var(--ink)}
 .wrap{max-width:900px;margin:0 auto;padding:24px 20px 80px}
+.wrap-wide{max-width:1060px}
 .topnav{display:flex;gap:6px;margin-bottom:22px;border-bottom:1px solid var(--line)}
 .topnav a{padding:10px 16px;text-decoration:none;color:var(--muted);font-size:14px;font-weight:600;border-bottom:2px solid transparent;margin-bottom:-1px}
 .topnav a.on{color:var(--accent);border-bottom-color:var(--accent)}
@@ -1285,7 +1351,7 @@ h2{font-weight:600;font-size:12px;letter-spacing:.1em;text-transform:uppercase;c
 .row{display:flex;align-items:center;gap:12px;padding:0 18px;border-bottom:1px solid var(--line)}
 .row:last-child{border-bottom:0}.row:hover{background:#faf9f8}
 .sel{width:16px;height:16px;cursor:pointer;flex:0 0 auto}
-.rowlink{display:flex;align-items:center;gap:14px;flex:1;padding:14px 0;text-decoration:none;color:inherit}
+.rowlink{display:flex;align-items:center;gap:14px;flex:1;min-width:0;padding:14px 0;text-decoration:none;color:inherit}
 .nm{font-weight:700;min-width:64px;white-space:nowrap}.date{font-size:12px;color:var(--muted);white-space:nowrap;flex:0 0 auto;min-width:140px}.cust{flex:1;min-width:0;color:#333;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.amt{font-variant-numeric:tabular-nums;font-weight:600;white-space:nowrap;flex:0 0 auto}
 @media(max-width:620px){.date{min-width:0;font-size:11px}}
 .pill{font-size:11px;padding:3px 9px;border-radius:20px;border:1px solid var(--line);color:var(--muted)}
@@ -1318,46 +1384,54 @@ const CSS = `
 .doc{background:#fff;box-shadow:0 1px 20px rgba(0,0,0,.07)}
 
 /* ---- invoice ---- */
-.invoice{padding:46px 48px 30px;font-size:12px;line-height:1.6}
-.inv-head{display:flex;justify-content:space-between;align-items:flex-start;gap:28px;padding-bottom:26px;border-bottom:1px solid var(--ink)}
+/* Read on paper, often by someone holding it at arm's length: nothing under 10.5px, regular
+   weight rather than light, and a darker grey than the rest of the board uses. */
+.invoice{--muted:#4a4a4a;padding:46px 48px 30px;font-size:14px;font-weight:400;line-height:1.6}
+.inv-head{display:flex;justify-content:space-between;align-items:flex-start;gap:28px;padding-bottom:20px;border-bottom:1px solid var(--ink)}
 .brand .logo{width:152px;height:auto;margin-bottom:18px;display:block}
 .brand .wordmark{font-family:'Playfair Display',Georgia,serif;font-size:27px;font-weight:400;letter-spacing:.3em;text-transform:uppercase;color:var(--ink);margin-bottom:14px}
-.legal{font-size:10px;line-height:1.75;color:var(--muted);letter-spacing:.02em}
-.legal strong{display:block;font-weight:500;color:var(--ink);letter-spacing:.14em;text-transform:uppercase;font-size:9.5px;margin-bottom:3px}
-.title-box{text-align:right;min-width:250px}
-.title{font-size:13px;font-weight:500;letter-spacing:.3em;text-transform:uppercase;color:var(--ink);margin-bottom:14px}
+.legal{font-size:13px;line-height:1.65;color:var(--muted);letter-spacing:.01em}
+.legal strong{display:block;font-weight:500;color:var(--ink);letter-spacing:.12em;text-transform:uppercase;font-size:13px;margin-bottom:0}
+.inv-head .brand,.pk-head .brand{flex:1 1 auto;min-width:0}.legal div{text-wrap:balance}
+.title-box{text-align:right;min-width:250px;flex:0 0 auto}
+.title{font-size:18px;font-weight:500;letter-spacing:.3em;margin-right:-.3em;text-transform:uppercase;color:var(--ink);line-height:1.3;margin-bottom:10px}
 table.meta{margin-left:auto;border-collapse:collapse;font-size:10px}
-table.meta td{color:var(--muted);text-align:right;padding:3px 14px 3px 0;letter-spacing:.14em;text-transform:uppercase;font-size:8.5px}
-table.meta th{text-align:right;font-weight:400;padding:3px 0;white-space:nowrap;font-size:11px;letter-spacing:.04em}
-.parties{display:flex;justify-content:space-between;align-items:flex-end;gap:30px;margin:34px 0 0}
-.bill{line-height:1.75}.bill strong{display:block;font-family:'Playfair Display',Georgia,serif;font-weight:400;font-size:16px;letter-spacing:.01em;margin:2px 0 4px}
-.bill div{font-size:11.5px;color:#444}
-.lbl{font-size:8.5px;letter-spacing:.24em;text-transform:uppercase;color:var(--muted);margin-bottom:6px}
-.qty-note{font-size:8.5px;letter-spacing:.2em;text-transform:uppercase;color:var(--muted);white-space:nowrap}
+table.meta td{color:var(--muted);text-align:right;padding:1px 14px 1px 0;letter-spacing:.1em;text-transform:uppercase;font-size:11px;white-space:nowrap}
+table.meta th{text-align:left;font-weight:500;padding:1px 0;white-space:nowrap;font-size:14px;letter-spacing:.02em}
+.parties{display:flex;justify-content:space-between;align-items:flex-end;gap:30px;margin:20px 0 0}
+.bill{line-height:1.5}.bill strong{display:block;font-family:'Playfair Display',Georgia,serif;font-weight:500;font-size:21px;letter-spacing:.01em;line-height:1.35;margin:2px 0 5px}
+.bill div{font-size:15px;color:#222}
+.lbl,.bill .lbl{font-size:12px;letter-spacing:.18em;text-transform:uppercase;color:var(--muted);margin-bottom:6px}
+.qty-note{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);white-space:nowrap}
 /* The unit rides with the figure but must not compete with it. */
 .qty-uom{font-size:.82em;color:var(--muted);letter-spacing:.04em}
-table.items{width:100%;border-collapse:collapse;margin-top:30px}
-table.items thead th{background:none;color:var(--muted);font-weight:400;font-size:8.5px;letter-spacing:.24em;text-transform:uppercase;padding:0 8px 11px;text-align:left;border-bottom:1px solid var(--ink)}
+table.items{width:100%;border-collapse:collapse;margin-top:24px}
+table.items tr{break-inside:avoid}
+table.items .pic{width:88px;padding-left:0}
+table.items td.pic img{display:block;width:80px;height:auto}
+.li-code{display:block;margin-top:9px}
+table.items thead th{background:none;color:var(--muted);font-weight:500;font-size:11.5px;letter-spacing:.12em;text-transform:uppercase;white-space:nowrap;padding:0 8px 11px;text-align:left;border-bottom:1px solid var(--ink)}
 table.items th.r,table.items td.r{text-align:right}table.items th.c,table.items td.c{text-align:center}
-table.items td{padding:18px 8px;border-bottom:1px solid var(--line);vertical-align:top;font-size:11.5px}
-table.items td.desc{font-weight:400;color:var(--ink);line-height:1.5;padding-right:26px}
-table.items td.r{font-variant-numeric:tabular-nums;color:#333}
+table.items td{padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top;font-size:14px}
+table.items td.desc{font-weight:400;color:var(--ink);line-height:1.45;padding-right:18px}
+table.items td.r{font-variant-numeric:tabular-nums;color:#111;white-space:nowrap}
 .mono{font-variant-numeric:tabular-nums;font-size:10.5px;color:var(--muted)}
-.li-brand{display:block;font-size:8px;font-weight:400;letter-spacing:.22em;text-transform:uppercase;color:var(--muted);margin-bottom:3px}
-.foot-grid{display:flex;justify-content:space-between;gap:36px;margin-top:40px}.words{flex:1}
-.words-val{font-family:'Playfair Display',Georgia,serif;font-style:italic;font-size:12.5px;color:#333;max-width:340px;line-height:1.65}
+.li-brand{display:block;font-size:10.5px;font-weight:400;letter-spacing:.16em;text-transform:uppercase;color:var(--muted);margin-bottom:3px}
+.foot-grid{display:flex;justify-content:space-between;gap:36px;margin-top:26px;break-inside:avoid}.words{flex:1}
+.words-val{font-family:'Playfair Display',Georgia,serif;font-style:italic;font-size:15px;color:#222;max-width:340px;line-height:1.65}
 .sign{margin-top:44px}.sign-line{width:200px;border-top:1px solid var(--line);margin-bottom:5px}
 table.totals{border-collapse:collapse;min-width:260px;align-self:flex-start}
-table.totals td{color:var(--muted);padding:7px 20px 7px 0;font-size:8.5px;letter-spacing:.22em;text-transform:uppercase}
-table.totals th{text-align:right;font-weight:400;padding:7px 0;font-size:12px;font-variant-numeric:tabular-nums}
+table.totals td{color:var(--muted);padding:7px 20px 7px 0;font-size:12px;letter-spacing:.14em;text-transform:uppercase}
+table.totals th{text-align:right;font-weight:400;padding:7px 0;font-size:15px;white-space:nowrap;font-variant-numeric:tabular-nums}
 table.totals tr.grand td{color:var(--ink)}
 table.totals tr.grand td,table.totals tr.grand th{border-top:1px solid var(--ink);padding-top:12px}
-table.totals tr.grand th{font-family:'Playfair Display',Georgia,serif;font-size:17px}
+table.totals tr.grand th{font-family:'Playfair Display',Georgia,serif;font-weight:500;font-size:21px}
 table.totals tr.disc td,table.totals tr.disc th{color:var(--muted)}
-table.totals .disc-code{font-size:8px;letter-spacing:.16em;opacity:.8}
-.inv-note{margin-top:18px;font-size:8.5px;line-height:1.7;color:#9b9b9b;letter-spacing:.04em}
-.inv-thanks{text-align:center;margin-top:30px;font-size:9px;letter-spacing:.34em;text-transform:uppercase;color:var(--muted)}
-.inv-foot{margin-top:14px;padding-top:13px;border-top:1px solid var(--line);text-align:center;font-size:9px;letter-spacing:.14em;color:var(--muted)}
+table.totals .disc-code{font-size:10.5px;letter-spacing:.1em}
+.inv-note{margin-top:16px;text-align:center;font-size:11.5px;line-height:1.6;color:#5c5c5c;letter-spacing:.01em}
+.inv-bottom{break-inside:avoid}
+.inv-thanks{text-align:center;margin-top:12px;font-size:12px;letter-spacing:.24em;text-transform:uppercase;color:var(--muted)}
+.inv-foot{margin-top:10px;padding-top:10px;border-top:1px solid var(--line);text-align:center;font-size:12.5px;letter-spacing:.06em;color:var(--muted)}
 
 /* ---- A6 shipping label ---- */
 .label{width:105mm;padding:9mm 9mm 7mm;align-self:center;font-size:12px}
@@ -1376,9 +1450,8 @@ table.totals .disc-code{font-size:8px;letter-spacing:.16em;opacity:.8}
 svg.barcode{display:block;width:100%;height:56px;margin-top:8px}
 .lbl-barnum{text-align:center;font-variant-numeric:tabular-nums;letter-spacing:.3em;font-size:11px;margin-top:3px;color:var(--muted)}
 svg.inv-barcode{display:block;width:180px;height:38px;margin:16px 0 0 auto;opacity:.9}
-td.bc-cell{white-space:nowrap}
 svg.prod-barcode{display:block;width:112px;height:24px;opacity:.9}
-.bc-num{display:block;font-variant-numeric:tabular-nums;font-size:8.5px;letter-spacing:.14em;color:var(--muted);margin-top:4px}
+.bc-num{display:block;font-variant-numeric:tabular-nums;font-size:10.5px;letter-spacing:.08em;color:var(--muted);margin-top:4px}
 
 /* ---- gift card picker (screen only) ---- */
 .cardpicker{max-width:820px;margin:28px auto 0;display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:0 16px}
@@ -1413,21 +1486,27 @@ svg.prod-barcode{display:block;width:112px;height:24px;opacity:.9}
 .gift-ribbon{position:absolute;top:0;right:18mm;width:30mm;height:100%;z-index:2}.gift-ribbon svg{width:100%;height:100%}
 
 /* ---- pickup slip ---- */
-.pickup{padding:40px 44px;font-size:12px;line-height:1.6}
+/* The picture is larger here than on the invoice: this is the sheet someone carries to the
+   shelf to match the fabric or the garment by eye. */
+.pickup{--muted:#4a4a4a;padding:40px 44px;font-size:14px;font-weight:400;line-height:1.6}
 .pk-head{display:flex;justify-content:space-between;align-items:flex-start;gap:24px;border-bottom:1px solid var(--ink);padding-bottom:18px}
 .pickup .brand .logo{margin-bottom:0}
-.pk-items{margin-top:26px}
-.pk-items td{padding:13px 8px;font-size:11.5px}
-.pk-items .pk-brand{font-size:8.5px;font-weight:400;text-transform:uppercase;letter-spacing:.22em;color:var(--muted);white-space:nowrap;vertical-align:top}
-.pk-items td.desc{font-weight:400}
-.pk-items .pk-qty{font-family:'Playfair Display',Georgia,serif;font-weight:400;font-size:15px}
-.pk-box{display:inline-block;width:15px;height:15px;border:1px solid var(--ink);vertical-align:middle}
+.pk-items{margin-top:22px}
+table.pk-items td{font-size:16px;padding:12px 8px}
+table.pk-items .pic{width:134px;padding-left:4px}
+table.pk-items td.pic img{width:122px}
+.pk-n{color:var(--muted)}
+.pk-sku{display:block;font-size:12.5px;color:var(--muted);margin-top:5px}
+table.pk-items .pk-qty{font-family:'Playfair Display',Georgia,serif;font-weight:500;font-size:20px;white-space:nowrap}
+.pk-box{display:inline-block;width:20px;height:20px;margin-top:4px;border:1px solid var(--ink);vertical-align:middle}
 .pk-gift{color:var(--ink)}
-.pk-foot{display:flex;justify-content:space-between;gap:20px;margin-top:38px;font-size:9px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+.pk-foot{display:flex;justify-content:space-between;gap:20px;margin-top:34px;break-inside:avoid;font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
 @media print{html,body{background:#fff}.no-print{display:none!important}.sheet{margin:0;max-width:none;padding:0;gap:0;display:block}.doc{box-shadow:none}
-.invoice{padding:16mm 16mm;min-height:289mm;display:flex;flex-direction:column}
+/* clone repeats the padding on every sheet; without it page two starts at the paper's edge. */
+.invoice,.pickup{-webkit-box-decoration-break:clone;box-decoration-break:clone}
+.invoice{padding:12mm 15mm 9mm;min-height:296mm;display:flex;flex-direction:column}
 .invoice .inv-bottom{margin-top:auto}
-.pickup{padding:16mm 16mm}
+.pickup{padding:13mm 15mm}
 /* Only the chosen doc type prints. printSel() injects ONE @page with the right paper size + margin:0.
    margin:0 removes Chrome's date/title/URL header & footer; a single unnamed @page is the only way
    Chrome's Save-as-PDF honours a non-A4 size (named per-element @page sizes are silently ignored). */
