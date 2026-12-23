@@ -701,13 +701,13 @@ function renderHome(orders, err) {
       .then(function(res){
         sel.disabled=false; sel.options[0].text=prev; sel.value='';
         if(!res.ok||res.d.error){alert((res.d.needsScope?'Shopify has not given the app permission for this yet.\\n\\n':'Could not do that.\\n\\n')+(res.d.error||'unknown error'));return;}
-        toast('#'+String(name)+' \u2014 '+label+(res.d.emailed?'. Customer emailed.':'. No email address on file, so nothing was sent.'));
+        toast('#'+String(name)+' \u2014 '+label+(res.d.emailed?'. Customer emailed.':'. '+(res.d.why||'No email was sent.')));
         var row=sel.closest('.row');
         if(key==='dispatched'){row.setAttribute('data-ful','fulfilled');
           var pill=row.querySelector('.pill.todo'); if(pill){pill.classList.remove('todo');pill.classList.add('sent');pill.textContent='Dispatched';}}
         if(key==='cancelled'||key==='refunded'){row.style.opacity='.55';}
         // The choices on offer change once the stage does, so take the fresh list from the server.
-        setTimeout(function(){location.reload();},1400);
+        setTimeout(function(){location.reload();},res.d.emailed?1400:6000);
       })
       .catch(function(err){sel.disabled=false;sel.options[0].text=prev;sel.value='';alert('Could not do that: '+err.message);});
   });
@@ -1011,7 +1011,7 @@ async function pollCourierStatuses() {
       if (!out.ok) { console.error('[quiqup poll]', orderName, wanted, out.error); continue; }
       rec.told = Object.assign({}, told, { [wanted]: new Date().toISOString() });
       changed = true;
-      console.log('[quiqup poll]', orderName, state, '->', wanted, out.emailed ? '(customer emailed)' : '(no email address)');
+      console.log('[quiqup poll]', orderName, state, '->', wanted, out.emailed ? '(customer emailed)' : '(' + (out.why || 'no email') + ')');
     } catch (e) { console.error('[quiqup poll]', orderName, wanted, e.message); }
   }
   if (changed) { try { saveDb(d); } catch (e) { console.error('[quiqup poll] could not save:', e.message); } }
@@ -1055,7 +1055,7 @@ export function mountDispatch(app) {
       const awb = ((db.courier || {})[normalize(order, '', '').name] || {}).awb || '';
       const out = await setStatus(order.id, key, { awb, reason: req.body && req.body.reason });
       if (!out.ok) return res.status(out.needsScope ? 403 : 409).json(out);
-      res.json({ ok: true, name: order.name, status: key, label: STATUSES[key].label, emailed: !!out.emailed });
+      res.json({ ok: true, name: order.name, status: key, label: STATUSES[key].label, emailed: !!out.emailed, why: out.why || '' });
     } catch (e) { res.status(500).json({ error: String(e.message || e) }); }
   });
 
@@ -1173,7 +1173,7 @@ export function mountDispatch(app) {
         // customer's inbox. For those, the operator uses the Notify picker on purpose.
         if (rec.adopted) emailError = 'This job was booked outside this app. Use the Notify picker to tell the customer.';
         else if (!rec.notified) {
-          try { const note = await notifyDispatched(norm, rec.awb); emailed = note.ok; emailError = note.error || ''; if (note.ok) { rec.notified = true; saveDb(db); } }
+          try { const note = await notifyDispatched(norm, rec.awb); emailed = !!note.emailed; emailError = note.error || note.why || ''; if (note.ok) { rec.notified = true; saveDb(db); } }
           catch (e) { emailError = String(e.message || e); }
         }
         return res.json({ awb: rec.awb, cached: true, adopted: !!rec.adopted, emailed, emailError, live: quiqupLive() });
@@ -1198,10 +1198,11 @@ export function mountDispatch(app) {
       const result = await quiqupCreateJob(norm);
       db.courier[key] = { awb: result.awb, uuid: result.uuid, status: result.status, at: new Date().toISOString(), live: quiqupLive() };
       // Branded dispatch + tracking email. Must never fail the booking.
-      let emailed = false, emailError = '';
-      try { const note = await notifyDispatched(norm, result.awb); emailed = note.ok; emailError = note.error || ''; }
+      let emailed = false, fulfilled = false, emailError = '';
+      try { const note = await notifyDispatched(norm, result.awb); fulfilled = note.ok; emailed = !!note.emailed; emailError = note.error || note.why || ''; }
       catch (e) { emailError = String(e.message || e); }
-      db.courier[key].notified = emailed;
+      // Dispatched once is dispatched: a second try would find nothing left to fulfil.
+      db.courier[key].notified = fulfilled;
       saveDb(db);
       res.json(Object.assign({}, result, { emailed, emailError, live: quiqupLive() }));
     } catch (e) { res.status(500).json({ error: String(e.message || e) }); }

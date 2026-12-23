@@ -11,8 +11,11 @@
 //
 //   Dispatched          fulfillmentCreate(notifyCustomer:true)      "Shipping confirmation"
 //   Out for delivery    fulfillmentEventCreate(OUT_FOR_DELIVERY)    "Out for delivery"
-//   Delivery attempted  fulfillmentEventCreate(ATTEMPTED_DELIVERY)  "Shipping update"
-//   Delayed             fulfillmentEventCreate(DELAYED)             "Shipping update"
+//   Delivery attempted  fulfillmentEventCreate(ATTEMPTED_DELIVERY)  NO email of its own
+//   Delayed             fulfillmentEventCreate(DELAYED)             NO email of its own
+//      ...so both are followed by fulfillmentTrackingInfoUpdate(notifyCustomer:true) with the
+//      tracking it already has, which sends the general "Shipping update". It carries the
+//      tracking link and not the reason; the reason would have to go in that template.
 //   Delivered           fulfillmentEventCreate(DELIVERED)           "Delivered"
 //   Cancelled           orderCancel(notifyCustomer:true)            "Order cancelled"
 //   Refunded            refundCreate(notify:true)                   "Refund notification"
@@ -20,6 +23,11 @@
 // The matching template must be switched on in Settings > Notifications. Shopify leaves
 // "Out for delivery" and "Delivered" ON by default, but a theme or an app can turn them
 // off, so if a status reports sent and no mail arrives, look there before looking here.
+//
+// "EMAILED" IS READ BACK, NEVER ASSUMED. It used to mean only that the order had an address,
+// and the board said "Customer emailed" for attempted and delayed when Shopify had sent
+// nothing (found 2026-12-23 by testing on a real inbox). Shopify writes every email it sends
+// on the order's timeline, so setStatus looks there and reports what it finds.
 //
 // SCOPES
 // fulfillmentCreate works today. Everything else needs a scope the custom app does not
@@ -46,12 +54,12 @@ export const STATUSES = {
     note: 'The driver has the parcel and is on the way.',
   },
   attempted: {
-    label: 'Delivery attempted', kind: 'event', event: 'ATTEMPTED_DELIVERY', needs: 'fulfilled',
-    note: 'Nobody answered. The customer is asked to arrange a second attempt.',
+    label: 'Delivery attempted', kind: 'event', event: 'ATTEMPTED_DELIVERY', needs: 'fulfilled', viaTracking: true,
+    note: 'Nobody answered. Sends the general shipping update with the tracking link. It does not give the reason, so call the customer too.',
   },
   delayed: {
-    label: 'Delayed', kind: 'event', event: 'DELAYED', needs: 'fulfilled',
-    note: 'Held up. Tells the customer before they chase it.',
+    label: 'Delayed', kind: 'event', event: 'DELAYED', needs: 'fulfilled', viaTracking: true,
+    note: 'Held up. Sends the general shipping update with the tracking link. It does not give the reason, so call the customer too.',
   },
   delivered: {
     label: 'Delivered', kind: 'event', event: 'DELIVERED', needs: 'fulfilled',
@@ -103,7 +111,7 @@ async function orderFacts(id) {
   const q = await gql(`query($id:ID!){ order(id:$id){
       email displayFulfillmentStatus displayFinancialStatus cancelledAt
       totalPriceSet{ shopMoney{ amount currencyCode } }
-      fulfillments(first:10){ id status }
+      fulfillments(first:10){ id status trackingInfo(first:1){ number company url } }
       fulfillmentOrders(first:20){ nodes{ id status } }
       transactions(first:10){ id kind status gateway amountSet{ shopMoney{ amount currencyCode } } }
     } }`, { id });
@@ -126,10 +134,39 @@ export function availableFor(o) {
   return out;
 }
 
+// The order's timeline, newest first, as { n, message }. Event ids only ever grow, so "newer
+// than the last one I saw" needs no clock and cannot be fooled by two clocks disagreeing.
+async function timeline(orderId) {
+  const q = await gql(`query($id:ID!){ order(id:$id){ events(first:15, sortKey:CREATED_AT, reverse:true){ nodes{ id message } } } }`, { id: orderId });
+  return (q.order?.events?.nodes || []).map((e) => ({ n: Number(String(e.id).split('/').pop()) || 0, message: String(e.message || '') }));
+}
+
+// Did Shopify log an email to the customer after event `since`? It is written within a second
+// or two of the change, and a cancellation runs as a job, so ask a few times before saying no.
+async function emailLogged(orderId, since) {
+  for (let i = 0; i < 9; i++) {
+    await new Promise((r) => setTimeout(r, 700));
+    const t = await timeline(orderId);
+    if (t.some((e) => e.n > since && /\bsent an? [^.]*\bemail\b/i.test(e.message))) return true;
+  }
+  return false;
+}
+
 // Put the order into `key` and let Shopify email the customer.
-// Returns { ok, emailed, error, needsScope }. Never throws: a failed status must leave
-// the board usable, and the operator needs the reason in words.
+// Returns { ok, emailed, why, error, needsScope }. `emailed` is true only when Shopify's own
+// timeline shows the email; otherwise `why` says so in words. Never throws: a failed status
+// must leave the board usable, and the operator needs the reason in words.
 export async function setStatus(orderId, key, opts = {}) {
+  let since = null;
+  try { since = Math.max(0, ...(await timeline(orderId)).map((e) => e.n)); } catch { /* reported below */ }
+  const out = await applyStatus(orderId, key, opts);
+  if (!out.ok || !out.emailed) return out.ok && !out.why ? { ...out, why: 'No email address on file, so nothing was sent.' } : out;
+  let sent = false;
+  try { sent = since !== null && await emailLogged(orderId, since); } catch { sent = false; }
+  return sent ? out : { ...out, emailed: false, why: 'Status saved, but Shopify shows no email sent. Please contact the customer.' };
+}
+
+async function applyStatus(orderId, key, opts = {}) {
   const def = STATUSES[key];
   if (!def) return { ok: false, error: `unknown status "${key}"` };
   const o = await orderFacts(orderId);
@@ -159,6 +196,17 @@ export async function setStatus(orderId, key, opts = {}) {
       const m = await gql(`mutation($e:FulfillmentEventInput!){ fulfillmentEventCreate(fulfillmentEvent:$e){ fulfillmentEvent{ id status } userErrors{ message } } }`, { e: ev });
       const e = m.fulfillmentEventCreate?.userErrors || [];
       if (e.length) return { ok: false, error: e.map((x) => x.message).join('; ') };
+      if (def.viaTracking && canEmail) {
+        // The status is already saved, so nothing past this point may report it as failed.
+        const t = (ful.trackingInfo || [])[0];
+        if (!t || !t.number) return { ok: true, emailed: false, why: 'Status saved, but no email: this order has no tracking number. Please contact the customer.' };
+        try {
+          const u = await gql(`mutation($id:ID!,$t:FulfillmentTrackingInput!){ fulfillmentTrackingInfoUpdate(fulfillmentId:$id, trackingInfoInput:$t, notifyCustomer:true){ fulfillment{ id } userErrors{ message } } }`,
+            { id: ful.id, t: { number: t.number, ...(t.company ? { company: t.company } : {}), ...(t.url ? { url: t.url } : {}) } });
+          const ue = u.fulfillmentTrackingInfoUpdate?.userErrors || [];
+          if (ue.length) return { ok: true, emailed: false, why: 'Status saved, but the email failed: ' + ue.map((x) => x.message).join('; ') };
+        } catch (err) { return { ok: true, emailed: false, why: 'Status saved, but the email failed: ' + String((err && err.message) || err).slice(0, 160) }; }
+      }
       return { ok: true, emailed: canEmail };
     }
 
