@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gql } from './shopify.js';
+import { STATUSES, availableFor, setStatus, quiqupToStatus } from './notify.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..');
@@ -235,7 +236,7 @@ const ORDER_FIELDS = `
 
 async function recentOrders(limit = 30) {
   const d = await gql(`query($n:Int!){ orders(first:$n, sortKey:CREATED_AT, reverse:true){ nodes{
-    id name createdAt displayFinancialStatus displayFulfillmentStatus totalPriceSet{ shopMoney{ amount currencyCode } } customer{ displayName } customAttributes{ key value } } } }`, { n: limit });
+    id name createdAt displayFinancialStatus displayFulfillmentStatus cancelledAt totalPriceSet{ shopMoney{ amount currencyCode } } customer{ displayName } customAttributes{ key value } } } }`, { n: limit });
   return d.orders.nodes;
 }
 // Order names on this store carry a space ("EL 1042"), so the name MUST be quoted in the
@@ -587,8 +588,15 @@ function renderHome(orders, err) {
     const fLabel = shipped ? 'Dispatched' : (ff === 'PARTIALLY_FULFILLED' ? 'Part sent' : 'To dispatch');
     // Only offered while something is still open to fulfil, so the button never promises
     // an action Shopify would refuse.
-    const markBtn = shipped ? '' :
-      `<button type="button" class="markbtn" data-order="${esc(num)}" title="Mark this order dispatched in Shopify">Mark sent</button>`;
+    // Every stage the customer can be told about, offered only where Shopify would
+    // accept it. Picking one emails them; see lib/notify.js for which email.
+    const avail = availableFor(o);
+    const markBtn = avail.length
+      ? `<span class="stwrap"><select class="stsel" data-order="${esc(num)}" aria-label="Tell the customer about ${esc(o.name)}">
+          <option value="">Tell customer\u2026</option>
+          ${avail.map((k) => `<option value="${esc(k)}" title="${esc(STATUSES[k].note)}">${esc(STATUSES[k].label)}</option>`).join('')}
+        </select></span>`
+      : '';
     return `<div class="row" data-status="${esc(fin.toLowerCase())}" data-ful="${esc(ff.toLowerCase())}" data-gift="${hasGift ? '1' : '0'}" data-date="${esc(o.createdAt || '')}" data-amt="${esc(String(amt ? Number(amt.amount) : 0))}" data-cust="${esc((o.customer?.displayName || 'Guest').toLowerCase())}">
       <input type="checkbox" class="sel" value="${esc(num)}" aria-label="Select ${esc(o.name)}">
       <a class="rowlink" href="/dispatch/o/${encodeURIComponent(num)}" target="_blank" rel="noopener">
@@ -657,22 +665,38 @@ function renderHome(orders, err) {
   var sortSel=document.getElementById('sortsel');
   if(sortSel)sortSel.addEventListener('change',function(){sortBy(sortSel.value);});
 
-  // Mark an order dispatched without booking a courier, for anything that went out by hand.
-  document.addEventListener('click',function(e){
-    var b=e.target.closest&&e.target.closest('.markbtn'); if(!b)return;
-    var name=b.getAttribute('data-order');
-    if(!confirm('Mark order #'+name+' as dispatched in Shopify?\\n\\nThe customer is emailed if they have an address on file. This does not book a courier.'))return;
-    b.disabled=true; b.textContent='Marking…';
-    fetch('/dispatch/o/'+encodeURIComponent(name)+'/fulfil',{method:'POST',headers:{'Content-Type':'application/json'}})
+  // Every customer-facing stage of an order, driven from the row. Picking one writes the
+  // stage to Shopify, which sends its own branded email; the board never sends mail itself.
+  var STNOTE={
+    ${Object.entries(STATUSES).map(([k, v]) => `${k}: ${JSON.stringify(v.note)}`).join(',\n    ')}
+  };
+  document.addEventListener('change',function(e){
+    var sel=e.target; if(!sel.classList||!sel.classList.contains('stsel'))return;
+    var key=sel.value; if(!key)return;
+    var name=sel.getAttribute('data-order');
+    var label=sel.options[sel.selectedIndex].text;
+    if(!confirm('Order #'+name+' \u2014 '+label+'?\n\n'+(STNOTE[key]||'')+'\n\nThe customer is emailed by Shopify if they have an address on file.')){sel.value='';return;}
+    sel.disabled=true;
+    var prev=sel.options[0].text; sel.options[0].text='Working\u2026'; sel.value='';
+    fetch('/dispatch/o/'+encodeURIComponent(name)+'/status/'+encodeURIComponent(key),{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
       .then(function(r){return r.json().then(function(d){return {ok:r.ok,d:d};});})
       .then(function(res){
-        if(!res.ok||res.d.error){b.disabled=false;b.textContent='Mark sent';alert('Could not mark it dispatched: '+(res.d.error||'unknown error'));return;}
-        var row=b.closest('.row'); row.setAttribute('data-ful','fulfilled');
-        var pill=row.querySelector('.pill.todo'); if(pill){pill.classList.remove('todo');pill.classList.add('sent');pill.textContent='Dispatched';}
-        b.remove();
+        sel.disabled=false; sel.options[0].text=prev; sel.value='';
+        if(!res.ok||res.d.error){alert((res.d.needsScope?'Shopify has not given the app permission for this yet.\n\n':'Could not do that.\n\n')+(res.d.error||'unknown error'));return;}
+        toast('#'+String(name)+' \u2014 '+label+(res.d.emailed?'. Customer emailed.':'. No email address on file, so nothing was sent.'));
+        var row=sel.closest('.row');
+        if(key==='dispatched'){row.setAttribute('data-ful','fulfilled');
+          var pill=row.querySelector('.pill.todo'); if(pill){pill.classList.remove('todo');pill.classList.add('sent');pill.textContent='Dispatched';}}
+        if(key==='cancelled'||key==='refunded'){row.style.opacity='.55';}
+        // The choices on offer change once the stage does, so take the fresh list from the server.
+        setTimeout(function(){location.reload();},1400);
       })
-      .catch(function(err){b.disabled=false;b.textContent='Mark sent';alert('Could not mark it dispatched: '+err.message);});
+      .catch(function(err){sel.disabled=false;sel.options[0].text=prev;sel.value='';alert('Could not do that: '+err.message);});
   });
+  function toast(msg){
+    var t=document.getElementById('zt'); if(!t){t=document.createElement('div');t.id='zt';t.className='ztoast';document.body.appendChild(t);}
+    t.textContent=msg; t.classList.add('on'); clearTimeout(t._h); t._h=setTimeout(function(){t.classList.remove('on');},5000);
+  }
 </script>
 </body></html>`;
 }
@@ -820,18 +844,7 @@ async function quiqupTrack(id) {
 async function notifyDispatched(order, awb) {
   if (!order || !order.id) return { ok: false, error: 'missing order id' };
   if (awb && !order.email) return { ok: false, error: 'order has no email address on file' };
-  const q = await gql(`query($id:ID!){ order(id:$id){ fulfillmentOrders(first:20){ nodes{ id status } } } }`, { id: order.id });
-  const fos = (q.order?.fulfillmentOrders?.nodes || []).filter((f) => f.status === 'OPEN' || f.status === 'IN_PROGRESS');
-  if (!fos.length) return { ok: false, error: 'no open fulfillment (order may already be fulfilled)' };
-  const input = {
-    notifyCustomer: !!order.email,
-    ...(awb ? { trackingInfo: { number: awb, company: 'Quiqup', url: quiqupTrackUrl(awb) } } : {}),
-    lineItemsByFulfillmentOrder: fos.map((f) => ({ fulfillmentOrderId: f.id })),
-  };
-  const m = await gql(`mutation($f:FulfillmentInput!){ fulfillmentCreate(fulfillment:$f){ fulfillment{ id status } userErrors{ field message } } }`, { f: input });
-  const errs = m.fulfillmentCreate?.userErrors || [];
-  if (errs.length) return { ok: false, error: errs.map((e) => e.message).join('; ') };
-  return { ok: true };
+  return setStatus(order.id, 'dispatched', { awb });
 }
 
 // Is there already a Quiqup job for this order, booked by something other than us?
@@ -884,6 +897,22 @@ export function mountDispatch(app) {
       const out = await notifyDispatched(order, null);
       if (!out.ok) return res.status(409).json({ error: out.error });
       res.json({ ok: true, name: order.name });
+    } catch (e) { res.status(500).json({ error: String(e.message || e) }); }
+  });
+
+  // Put an order into any stage and let Shopify email the customer. This is the whole
+  // point of the board: nobody should open the Shopify admin to keep a customer informed.
+  // See lib/notify.js for which Shopify notification each status sends.
+  app.post('/dispatch/o/:name/status/:key', express.json({ limit: '8kb' }), async (req, res) => {
+    try {
+      const key = String(req.params.key || '');
+      if (!STATUSES[key]) return res.status(400).json({ error: 'Unknown status.' });
+      const order = await orderByName(req.params.name);
+      if (!order) return res.status(404).json({ error: 'Order not found.' });
+      const awb = ((db.courier || {})[normalize(order, '', '').name] || {}).awb || '';
+      const out = await setStatus(order.id, key, { awb, reason: req.body && req.body.reason });
+      if (!out.ok) return res.status(out.needsScope ? 403 : 409).json(out);
+      res.json({ ok: true, name: order.name, status: key, label: STATUSES[key].label, emailed: !!out.emailed });
     } catch (e) { res.status(500).json({ error: String(e.message || e) }); }
   });
 
@@ -944,8 +973,35 @@ export function mountDispatch(app) {
     const state = String(p.state || p.status || b.event || '');
     if (id && state) {
       db.courier = db.courier || {};
+      let orderName = '';
       for (const [k, rec] of Object.entries(db.courier)) {
-        if (String(rec.awb) === id) { rec.status = state; rec.statusAt = new Date().toISOString(); db.courier[k] = rec; break; }
+        if (String(rec.awb) === id) { rec.status = state; rec.statusAt = new Date().toISOString(); db.courier[k] = rec; orderName = k; break; }
+      }
+      // Quiqup's state becomes the customer's email. Unknown states are filed and nothing
+      // is sent: a guess here would email the wrong thing to a real customer. Each stage
+      // is sent once, because Quiqup repeats a webhook until it is acknowledged and a
+      // customer should not get "Delivered" four times.
+      const wanted = quiqupToStatus(state);
+      if (orderName && wanted) {
+        const rec = db.courier[orderName];
+        rec.told = rec.told || {};
+        if (!rec.told[wanted]) {
+          rec.told[wanted] = new Date().toISOString();
+          // Deliberately not awaited: Quiqup wants its 200 quickly, and a slow Shopify
+          // call must not turn into a retry storm. Failures are logged, not swallowed.
+          (async () => {
+            try {
+              const order = await orderByName(String(orderName).replace('#', ''));
+              if (!order) return console.error('[quiqup webhook] no Shopify order for', orderName);
+              const out = await setStatus(order.id, wanted, { awb: id });
+              if (!out.ok) {
+                console.error('[quiqup webhook]', orderName, wanted, out.error);
+                // It never went out, so let a later webhook try again.
+                try { const d2 = loadDb(); if (d2.courier && d2.courier[orderName] && d2.courier[orderName].told) { delete d2.courier[orderName].told[wanted]; saveDb(d2); } } catch { /* best effort */ }
+              }
+            } catch (e) { console.error('[quiqup webhook]', orderName, wanted, e.message); }
+          })();
+        }
       }
       // A 500 here is correct: Quiqup retries, and webhooks are the only record of a
       // transition. But answer in JSON rather than letting Express return a stack trace.
@@ -1083,9 +1139,12 @@ h2{font-weight:600;font-size:12px;letter-spacing:.1em;text-transform:uppercase;c
 .sortbox select{font:inherit;font-size:12px;letter-spacing:normal;text-transform:none;color:var(--ink);padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;cursor:pointer}
 .pill.todo{background:#fff;border:1px solid #111;color:#111}
 .pill.sent{background:#111;border:1px solid #111;color:#fff}
-.markbtn{font:inherit;font-size:10px;letter-spacing:.14em;text-transform:uppercase;padding:7px 12px;margin-left:8px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--muted);cursor:pointer;flex:0 0 auto;transition:border-color .15s,color .15s}
-.markbtn:hover{border-color:#111;color:#111}
-.markbtn:disabled{opacity:.5;cursor:default}
+.stwrap{flex:0 0 auto;margin-left:8px}
+.stsel{font:inherit;font-size:10px;letter-spacing:.12em;text-transform:uppercase;padding:7px 26px 7px 12px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--muted);cursor:pointer;transition:border-color .15s,color .15s;-webkit-appearance:none;appearance:none;background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);background-position:calc(100% - 14px) 52%,calc(100% - 9px) 52%;background-size:5px 5px,5px 5px;background-repeat:no-repeat}
+.stsel:hover{border-color:#111;color:#111}
+.stsel:disabled{opacity:.5;cursor:default}
+.ztoast{position:fixed;left:50%;bottom:28px;transform:translate(-50%,16px);max-width:min(560px,calc(100vw - 32px));padding:13px 20px;background:#111;color:#fff;border-radius:10px;font-size:13px;line-height:1.45;letter-spacing:.01em;box-shadow:0 8px 28px rgba(0,0,0,.22);opacity:0;pointer-events:none;transition:opacity .22s,transform .22s;z-index:60}
+.ztoast.on{opacity:1;transform:translate(-50%,0)}
 .list{background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden}
 .row{display:flex;align-items:center;gap:12px;padding:0 18px;border-bottom:1px solid var(--line)}
 .row:last-child{border-bottom:0}.row:hover{background:#faf9f8}
