@@ -593,7 +593,7 @@ function renderHome(orders, err) {
     const avail = availableFor(o);
     const markBtn = avail.length
       ? `<span class="stwrap"><select class="stsel" data-order="${esc(num)}" aria-label="Tell the customer about ${esc(o.name)}">
-          <option value="">Tell customer\u2026</option>
+          <option value="">Notify\u2026</option>
           ${avail.map((k) => `<option value="${esc(k)}" title="${esc(STATUSES[k].note)}">${esc(STATUSES[k].label)}</option>`).join('')}
         </select></span>`
       : '';
@@ -1140,7 +1140,7 @@ h2{font-weight:600;font-size:12px;letter-spacing:.1em;text-transform:uppercase;c
 .pill.todo{background:#fff;border:1px solid #111;color:#111}
 .pill.sent{background:#111;border:1px solid #111;color:#fff}
 .stwrap{flex:0 0 auto;margin-left:8px}
-.stsel{font:inherit;font-size:10px;letter-spacing:.12em;text-transform:uppercase;padding:7px 26px 7px 12px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--muted);cursor:pointer;transition:border-color .15s,color .15s;-webkit-appearance:none;appearance:none;background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);background-position:calc(100% - 14px) 52%,calc(100% - 9px) 52%;background-size:5px 5px,5px 5px;background-repeat:no-repeat}
+.stsel{font:inherit;font-size:10px;letter-spacing:.1em;text-transform:uppercase;width:118px;max-width:118px;padding:7px 22px 7px 10px;text-overflow:ellipsis;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--muted);cursor:pointer;transition:border-color .15s,color .15s;-webkit-appearance:none;appearance:none;background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);background-position:calc(100% - 14px) 52%,calc(100% - 9px) 52%;background-size:5px 5px,5px 5px;background-repeat:no-repeat}
 .stsel:hover{border-color:#111;color:#111}
 .stsel:disabled{opacity:.5;cursor:default}
 .ztoast{position:fixed;left:50%;bottom:28px;transform:translate(-50%,16px);max-width:min(560px,calc(100vw - 32px));padding:13px 20px;background:#111;color:#fff;border-radius:10px;font-size:13px;line-height:1.45;letter-spacing:.01em;box-shadow:0 8px 28px rgba(0,0,0,.22);opacity:0;pointer-events:none;transition:opacity .22s,transform .22s;z-index:60}
@@ -1150,7 +1150,7 @@ h2{font-weight:600;font-size:12px;letter-spacing:.1em;text-transform:uppercase;c
 .row:last-child{border-bottom:0}.row:hover{background:#faf9f8}
 .sel{width:16px;height:16px;cursor:pointer;flex:0 0 auto}
 .rowlink{display:flex;align-items:center;gap:14px;flex:1;padding:14px 0;text-decoration:none;color:inherit}
-.nm{font-weight:700;min-width:64px}.date{font-size:12px;color:var(--muted);white-space:nowrap;flex:0 0 auto;min-width:140px}.cust{flex:1;color:#333}.amt{font-variant-numeric:tabular-nums;font-weight:600}
+.nm{font-weight:700;min-width:64px;white-space:nowrap}.date{font-size:12px;color:var(--muted);white-space:nowrap;flex:0 0 auto;min-width:140px}.cust{flex:1;min-width:0;color:#333;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.amt{font-variant-numeric:tabular-nums;font-weight:600;white-space:nowrap;flex:0 0 auto}
 @media(max-width:620px){.date{min-width:0;font-size:11px}}
 .pill{font-size:11px;padding:3px 9px;border-radius:20px;border:1px solid var(--line);color:var(--muted)}
 .pill.paid{color:#2e7d32;border-color:#bfe3c0}.pill.pend{color:#b26a00;border-color:#f0d6a8}.pill.done{background:var(--accent);color:#fff;border-color:var(--accent)}
