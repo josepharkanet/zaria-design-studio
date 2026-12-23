@@ -199,6 +199,9 @@ function isPublic(pathname) {
     pathname === '/auth/callback' ||
     pathname === '/logout' ||
     pathname === '/favicon.ico' ||
+    // The build stamp carries a version and a date and nothing about the store, and it
+    // has to be readable without signing in or it cannot answer "did the deploy happen?"
+    pathname === '/build' ||
     pathname === '/healthz'
   );
 }

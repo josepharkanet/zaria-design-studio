@@ -23,6 +23,28 @@ const path = require("path");
     if (key && process.env[key] === undefined) process.env[key] = val;
   }
 })();
+// Which build is this? A change can be committed, pushed, and still not be on the server,
+// because the deploy is a button someone presses. Work it out once here and hand it to the
+// rest of the app through the environment, so both navigation bars and the /build route
+// read the same string without repeating the logic. BUILD_AT is written into the image by
+// the Dockerfile, so a local run honestly says "dev" rather than inventing a date, and
+// SOURCE_COMMIT appears only when the host passes it as a build argument.
+const BUILD = (() => {
+  let version = "";
+  try { version = require("./package.json").version || ""; } catch (_) { /* no package.json */ }
+  let builtAt = "";
+  for (const f of [path.join(__dirname, "BUILD_AT"), "/app/BUILD_AT"]) {
+    try { builtAt = fs.readFileSync(f, "utf8").trim(); if (builtAt) break; } catch (_) { /* next */ }
+  }
+  const commit = (process.env.SOURCE_COMMIT || "").trim().slice(0, 7);
+  const when = builtAt ? builtAt.replace("T", " ").replace("Z", " UTC") : "dev";
+  return {
+    version, commit: commit || null, builtAt: builtAt || null,
+    stamp: [version ? "v" + version : "", when, commit].filter(Boolean).join(" \u00b7 "),
+  };
+})();
+process.env.ZARIA_BUILD = BUILD.stamp;
+
 const crypto = require("crypto");
 const https = require("https");
 const http = require("http");
@@ -153,12 +175,13 @@ const OPS_NAV = (active) => `<nav class="ops-nav">${[
   ["/pricing", "Prices", "pricing"],
   ["/dispatch", "Dispatch", "dispatch"],
   ["/dashboard", "Dashboard", "dashboard"],
-].map(([href, label, key]) => `<a href="${href}"${active === key ? ' class="on"' : ""}>${label}</a>`).join("")}</nav>`;
+].map(([href, label, key]) => `<a href="${href}"${active === key ? ' class="on"' : ""}>${label}</a>`).join("")}<span class="ops-nav__build" title="The build now running. If this has not moved, the deploy has not happened.">${esc(BUILD.stamp)}</span></nav>`;
 const OPS_NAV_CSS = `<style>
 .ops-nav{display:flex;gap:6px;max-width:1100px;margin:0 auto 22px;padding:0 20px;border-bottom:1px solid #ededed}
 .ops-nav a{padding:10px 16px;text-decoration:none;color:#6a6a6a;font-size:11px;font-weight:400;letter-spacing:.14em;text-transform:uppercase;border-bottom:2px solid transparent;margin-bottom:-1px}
 .ops-nav a:hover{color:#111}
 .ops-nav a.on{color:#111;border-bottom-color:#111}
+.ops-nav__build{margin-left:auto;align-self:center;padding:0 4px 10px;color:#9a9a9a;font-size:10px;letter-spacing:.08em;white-space:nowrap}
 </style>`;
 
 const SITE_HEADER = `<header class="site-header"><div class="site-header__inner"><a class="site-header__logo" href="https://zaria.ae" aria-label="${esc(BRAND)} home"><img src="/brand.png" alt="${esc(BRAND)}"></a><nav class="site-nav">${SITE_NAV.map(([t,u])=>`<a href="https://zaria.ae${u}">${t}</a>`).join("")}</nav></div></header>`;
@@ -726,6 +749,10 @@ const auth = gate;
 
 app.get("/health", (_req, res) => res.type("text").send("ok"));
 
+// Deliberately says nothing about the store: a version, a build date and, if the host
+// passed one, a commit. Enough to answer "did the redeploy happen?" and nothing more.
+app.get("/build", (_req, res) => res.json(BUILD));
+
 app.get("/brand.png", (_req, res) => {
   res.type("png").set("Cache-Control", "public, max-age=86400").sendFile(path.join(__dirname, "brand.png"));
 });
@@ -1163,7 +1190,7 @@ app.get("/studio/:id/pattern.pdf", auth, (req, res) => {
 
     // The storefront's Design Your Look form posts here from zaria.ae with no session,
     // so it has to stay open. /health and the logo are harmless and used by the host.
-    mountAuth(app, { publicPaths: ["/api/request", "/api/price-request", "/health", "/healthz", "/brand.png"] });
+    mountAuth(app, { publicPaths: ["/api/request", "/api/price-request", "/health", "/healthz", "/build", "/brand.png"] });
     opsGate = requireShopifyAuth;
 
     mountInventory(app);

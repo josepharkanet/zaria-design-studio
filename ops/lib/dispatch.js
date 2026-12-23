@@ -724,9 +724,20 @@ function printCourierLabelBulk(){orderNames.forEach(function(nm){window.open(bul
 
 // Four tabs, because the Design Studio and the operations app are one dashboard now.
 // Design Requests belongs to the Studio and is simply linked; everything else is ours.
+
+// Which build is this? A change can be committed, pushed and still not be on the server,
+// because the deploy is a button someone presses. Printing the stamp beside the tabs
+// settles it at a glance instead of hunting through the invoice for a figure that should
+// have moved. The entry point works it out at boot; blank means an old build that predates
+// the stamp, which is itself the answer.
+//
+// Read at render time, never at module load: a static ESM import is evaluated before any
+// statement in the file that imports it, so a constant here would always have been caught
+// empty in the standalone app no matter what the entry point went on to set.
+const buildStamp = () => (process.env.ZARIA_BUILD || '').trim();
 function NAV(active) {
   const tab = (href, label, key) => `<a href="${href}" class="${active === key ? 'on' : ''}">${label}</a>`;
-  return `<nav class="topnav">${tab('/studio', 'Design Requests', 'studio')}${tab('/prices', 'Price Requests', 'prices')}${tab('/inventory', 'Inventory', 'inventory')}${tab('/dispatch', 'Dispatch', 'dispatch')}${tab('/dashboard', 'Dashboard', 'dashboard')}</nav>`;
+  return `<nav class="topnav">${tab('/studio', 'Design Requests', 'studio')}${tab('/prices', 'Price Requests', 'prices')}${tab('/inventory', 'Inventory', 'inventory')}${tab('/dispatch', 'Dispatch', 'dispatch')}${tab('/dashboard', 'Dashboard', 'dashboard')}${buildStamp() ? `<span class="topnav-build" title="The build now running. If this has not moved, the deploy has not happened.">${buildStamp()}</span>` : ''}</nav>`;
 }
 
 // ---- routes ---------------------------------------------------------------
@@ -1047,6 +1058,7 @@ const HOME_CSS = `
 .topnav{display:flex;gap:6px;margin-bottom:22px;border-bottom:1px solid var(--line)}
 .topnav a{padding:10px 16px;text-decoration:none;color:var(--muted);font-size:14px;font-weight:600;border-bottom:2px solid transparent;margin-bottom:-1px}
 .topnav a.on{color:var(--accent);border-bottom-color:var(--accent)}
+.topnav-build{margin-left:auto;align-self:center;padding:0 4px 8px;color:var(--muted);font-size:11px;letter-spacing:.04em;white-space:nowrap;opacity:.75}
 h1{font-weight:600;margin:0 0 4px}.sub{color:var(--muted);margin:0 0 22px;font-size:14px}
 .search{display:flex;gap:10px;margin-bottom:24px}
 .search input{flex:1;font:inherit;font-size:16px;padding:13px 16px;border:1px solid #ccc;border-radius:10px}

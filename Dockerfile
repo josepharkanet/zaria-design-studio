@@ -11,6 +11,14 @@ RUN npm install --omit=dev && npm cache clean --force
 
 COPY . .
 
+# Stamp the image so the running build can be identified without guessing. BUILD_AT is
+# written here, after COPY, so any source change busts the layer and the date moves with
+# the code; an unchanged rebuild keeps the old stamp, which is the honest answer. Coolify
+# can pass the commit as a build argument, and it shows up when it does.
+ARG SOURCE_COMMIT=""
+ENV SOURCE_COMMIT=$SOURCE_COMMIT
+RUN date -u +%Y-%m-%dT%H:%M:%SZ > /app/BUILD_AT
+
 # persist the SQLite DB on a mounted volume at /app/data
 ENV DATA_DIR=/app/data
 EXPOSE 3000
