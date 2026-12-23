@@ -1367,8 +1367,8 @@ h2{font-weight:600;font-size:12px;letter-spacing:.1em;text-transform:uppercase;c
 
 const CSS = `
 /* The house style is the storefront footer: white, ink #111, hairlines, muted grey for
-   anything secondary, Playfair for the wordmark and the figures that carry weight, Jost
-   everywhere else, uppercase labels tracked wide. No fills, no ornament, no second colour. */
+   anything secondary, Playfair for the wordmark and names, Jost for every figure and
+   everything else, uppercase labels tracked wide. No fills, no ornament, no second colour. */
 :root{--accent:${ACCENT};--ink:#111;--muted:#6a6a6a;--line:#ededed;--paper:#f3f2f0;}
 *{box-sizing:border-box}html,body{margin:0;background:var(--paper);color:var(--ink);font-family:'Jost',system-ui,-apple-system,sans-serif;font-weight:300;-webkit-print-color-adjust:exact;print-color-adjust:exact}
 .serif{font-family:'Playfair Display',Georgia,serif}
@@ -1425,7 +1425,8 @@ table.totals td{color:var(--muted);padding:7px 20px 7px 0;font-size:12px;letter-
 table.totals th{text-align:right;font-weight:400;padding:7px 0;font-size:15px;white-space:nowrap;font-variant-numeric:tabular-nums}
 table.totals tr.grand td{color:var(--ink)}
 table.totals tr.grand td,table.totals tr.grand th{border-top:1px solid var(--ink);padding-top:12px}
-table.totals tr.grand th{font-family:'Playfair Display',Georgia,serif;font-weight:500;font-size:21px}
+/* Figures are always Jost, never Playfair: its old-style numerals sit at uneven heights. */
+table.totals tr.grand th{font-weight:600;font-size:21px}
 table.totals tr.disc td,table.totals tr.disc th{color:var(--muted)}
 table.totals .disc-code{font-size:10.5px;letter-spacing:.1em}
 .inv-note{margin-top:16px;text-align:center;font-size:11.5px;line-height:1.6;color:#5c5c5c;letter-spacing:.01em}
@@ -1497,7 +1498,7 @@ table.pk-items .pic{width:134px;padding-left:4px}
 table.pk-items td.pic img{width:122px}
 .pk-n{color:var(--muted)}
 .pk-sku{display:block;font-size:12.5px;color:var(--muted);margin-top:5px}
-table.pk-items .pk-qty{font-family:'Playfair Display',Georgia,serif;font-weight:500;font-size:20px;white-space:nowrap}
+table.pk-items .pk-qty{font-weight:500;font-size:19px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .pk-box{display:inline-block;width:20px;height:20px;margin-top:4px;border:1px solid var(--ink);vertical-align:middle}
 .pk-gift{color:var(--ink)}
 .pk-foot{display:flex;justify-content:space-between;gap:20px;margin-top:34px;break-inside:avoid;font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
