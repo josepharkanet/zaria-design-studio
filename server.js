@@ -169,7 +169,6 @@ const SITE_NAV = [["Shop","/collections/all"],["New","/collections/new"],["Ready
 // because that module is ESM and loads asynchronously, while these pages render from
 // CommonJS at request time. Keep the two in step if a tab is ever added.
 const OPS_NAV = (active) => `<nav class="ops-nav">${[
-  ["/studio", "Design Requests", "studio"],
   ["/prices", "Price Requests", "prices"],
   ["/inventory", "Inventory", "inventory"],
   ["/pricing", "Prices", "pricing"],
@@ -761,7 +760,9 @@ app.get("/brand.png", (_req, res) => {
 // zaria.ae/pages/design-your-look now, so landing a signed-in designer on it was a leftover
 // from when this app faced the public. The form stays at /design, query parameters and all,
 // so staff can still take a request by hand for a walk-in or a phone call.
-app.get("/", (_req, res) => res.redirect("/studio"));
+// The front door was the design board, which is no longer a tab, so it now opens on the
+// first tab there is. /studio still answers for anyone who holds the link.
+app.get("/", (_req, res) => res.redirect("/prices"));
 app.get("/design", (req, res) => res.send(formPage(req.query || {})));
 
 // One request record, whichever form it came from: this app's own page or the

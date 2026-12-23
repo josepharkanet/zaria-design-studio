@@ -722,8 +722,10 @@ function printCourierLabelBulk(){orderNames.forEach(function(nm){window.open(bul
 </body></html>`;
 }
 
-// Four tabs, because the Design Studio and the operations app are one dashboard now.
-// Design Requests belongs to the Studio and is simply linked; everything else is ours.
+// The Design Requests board is no longer a tab (client, 2026-12-23). It is NOT gone: the
+// pages, the CSV export and the stored requests are all still there at /studio, and the
+// Design Your Look form on zaria.ae still posts into it, so a real enquiry is never lost.
+// Only the tab was taken off. Put the entry back here if the board is wanted again.
 
 // Which build is this? A change can be committed, pushed and still not be on the server,
 // because the deploy is a button someone presses. Printing the stamp beside the tabs
@@ -737,7 +739,7 @@ function printCourierLabelBulk(){orderNames.forEach(function(nm){window.open(bul
 const buildStamp = () => (process.env.ZARIA_BUILD || '').trim();
 function NAV(active) {
   const tab = (href, label, key) => `<a href="${href}" class="${active === key ? 'on' : ''}">${label}</a>`;
-  return `<nav class="topnav">${tab('/studio', 'Design Requests', 'studio')}${tab('/prices', 'Price Requests', 'prices')}${tab('/inventory', 'Inventory', 'inventory')}${tab('/dispatch', 'Dispatch', 'dispatch')}${tab('/dashboard', 'Dashboard', 'dashboard')}${buildStamp() ? `<span class="topnav-build" title="The build now running. If this has not moved, the deploy has not happened.">${buildStamp()}</span>` : ''}</nav>`;
+  return `<nav class="topnav">${tab('/prices', 'Price Requests', 'prices')}${tab('/inventory', 'Inventory', 'inventory')}${tab('/dispatch', 'Dispatch', 'dispatch')}${tab('/dashboard', 'Dashboard', 'dashboard')}${buildStamp() ? `<span class="topnav-build" title="The build now running. If this has not moved, the deploy has not happened.">${buildStamp()}</span>` : ''}</nav>`;
 }
 
 // ---- routes ---------------------------------------------------------------
