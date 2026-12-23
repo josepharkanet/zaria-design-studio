@@ -1193,11 +1193,18 @@ export function mountDispatch(app) {
       try {
         result = await quiqupCancel(rec.awb);
       } catch (e) {
-        // Quiqup refuses while a driver is assigned for the CURRENT collection window.
-        // That is temporary, not final: the same call succeeded on three jobs the moment
-        // the 19:37 cut-off passed. Say so, instead of sending the operator to Quiqdash,
-        // where the Cancel dialog fails silently for the same reason.
-        return res.status(409).json({ error: String(e.message || e) + ' \u2014 Quiqup refuses this while a driver is assigned for the current collection window. Try again after the cut-off.' });
+        // Quiqdash's own Cancel dialog fails silently on both of these, so the operator
+        // needs to be told here, in words, which of the two it is.
+        const raw = String(e.message || e);
+        let says = raw;
+        if (/already been assigned|assigned for (collection|delivery)/i.test(raw)) {
+          // Temporary, not final: the same call succeeded on three jobs the moment the
+          // collection cut-off passed.
+          says = 'Quiqup will not cancel this while a driver is assigned for the current collection window. Try again after the cut-off.';
+        } else if (/state transition to .?cancelled|already cancelled|already canceled/i.test(raw)) {
+          says = 'This job is already cancelled at Quiqup.';
+        }
+        return res.status(409).json({ error: says, detail: raw.slice(0, 300) });
       }
       delete db.courier[key];
       saveDb(db);
