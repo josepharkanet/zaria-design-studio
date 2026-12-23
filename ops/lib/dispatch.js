@@ -830,8 +830,12 @@ async function quiqupCancel(id) {
   return { awb: String(id), message: d && d.message ? d.message : 'cancelled' };
 }
 
+// GET /orders/:id answers { order: {...} } while GET /orders answers a flat list, so the
+// single-job reply is unwrapped here and every caller sees one shape. Without this the
+// poller read an undefined state and never noticed a parcel moving.
 async function quiqupTrack(id) {
-  return quiqup('GET', `/orders/${encodeURIComponent(id)}`);
+  const d = await quiqup('GET', `/orders/${encodeURIComponent(id)}`);
+  return (d && d.order) ? d.order : d;
 }
 
 // Fulfil the order in Shopify and email the customer a branded dispatch notice with
@@ -882,7 +886,61 @@ async function findExistingQuiqupJob(order) {
   return null;
 }
 
+// Ask Quiqup where each parcel is, and email the customer when the answer changes.
+//
+// WHY POLL WHEN THERE IS A WEBHOOK ROUTE
+// The webhook is the better mechanism and it stays. But it cannot be switched on here:
+// it needs a shared secret that only Quiqup can issue, and Quiqup's /webhooks endpoint
+// answers 503, so we cannot even register a URL with them. Rather than leave the client
+// pressing buttons by hand for something a machine should notice, the booked jobs are
+// read back on a timer. Eleven jobs is one cheap request every few minutes.
+//
+// The two paths share db.courier[order].told, so a stage is emailed once no matter which
+// of them sees it first, and turning the webhook on later costs nothing.
+const POLL_MINUTES = Number(process.env.QUIQUP_POLL_MINUTES || 10);
+
+async function pollCourierStatuses() {
+  const d = loadDb();
+  const jobs = Object.entries(d.courier || {});
+  if (!jobs.length) return;
+  const cutoff = Date.now() - 14 * 864e5;
+  let changed = false;
+  for (const [orderName, rec] of jobs) {
+    if (!rec || !rec.awb) continue;
+    // Nothing follows delivery or cancellation, so stop asking about those for good.
+    const told = rec.told || {};
+    if (told.delivered || told.cancelled) continue;
+    if (rec.at && new Date(rec.at).getTime() < cutoff) continue;
+    let job;
+    try { job = await quiqupTrack(rec.awb); }
+    catch (e) { console.error('[quiqup poll]', orderName, e.message); continue; }
+    const state = String((job && (job.state || job.status)) || '');
+    if (!state) continue;
+    if (rec.status !== state) { rec.status = state; rec.statusAt = new Date().toISOString(); changed = true; }
+    const wanted = quiqupToStatus(state);
+    if (!wanted || told[wanted]) continue;
+    try {
+      const order = await orderByName(String(orderName).replace('#', ''));
+      if (!order) { console.error('[quiqup poll] no Shopify order for', orderName); continue; }
+      const out = await setStatus(order.id, wanted, { awb: rec.awb });
+      if (!out.ok) { console.error('[quiqup poll]', orderName, wanted, out.error); continue; }
+      rec.told = Object.assign({}, told, { [wanted]: new Date().toISOString() });
+      changed = true;
+      console.log('[quiqup poll]', orderName, state, '->', wanted, out.emailed ? '(customer emailed)' : '(no email address)');
+    } catch (e) { console.error('[quiqup poll]', orderName, wanted, e.message); }
+  }
+  if (changed) { try { saveDb(d); } catch (e) { console.error('[quiqup poll] could not save:', e.message); } }
+}
+
 export function mountDispatch(app) {
+  const quiqupConfigured = !!(QUIQUP.token || (QUIQUP.id && QUIQUP.secret));
+  if (POLL_MINUTES > 0 && quiqupConfigured) {
+    const t = setInterval(() => { pollCourierStatuses().catch((e) => console.error('[quiqup poll]', e.message)); }, POLL_MINUTES * 60000);
+    t.unref?.();
+    setTimeout(() => { pollCourierStatuses().catch(() => {}); }, 20000).unref?.();
+    console.log(`[dispatch] watching Quiqup every ${POLL_MINUTES} min; a courier status change emails the customer`);
+  }
+
   app.get('/dispatch', async (_req, res) => {
     let orders = [], err = '';
     try { orders = await recentOrders(30); } catch (e) { err = String(e.message || e).slice(0, 200); }
