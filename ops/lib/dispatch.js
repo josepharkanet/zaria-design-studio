@@ -416,7 +416,7 @@ function renderPickupSlip(order) {
   const totalQty = qtySummary(items);
   const rows = items.map((l, i) => {
     const code = l.barcode || l.sku || '';
-    return `<tr><td class="c pk-n">${i + 1}</td><td class="pic">${linePic(l)}</td><td class="desc">${l.brand ? `<span class="li-brand">${esc(l.brand)}</span>` : ''}${esc(l.title || '')}${l.sku && l.sku !== code ? `<span class="pk-sku">SKU ${esc(l.sku)}</span>` : ''}${lineCode(code)}</td><td class="c pk-qty">${l.is_fabric ? `${(Number(l.quantity || 1) / 2).toFixed(2)} m` : Number(l.quantity || 1)}</td><td class="c"><span class="pk-box"></span></td></tr>`;
+    return `<tr><td class="c pk-n">${i + 1}</td><td class="pic">${linePic(l)}</td><td class="desc">${l.brand ? `<span class="li-brand">${esc(l.brand)}</span>` : ''}${esc(l.title || '')}${l.sku && l.sku !== code ? `<span class="pk-sku">SKU ${esc(l.sku)}</span>` : ''}${lineCode(code)}</td><td class="c pk-qty">${l.is_fabric ? `${(Number(l.quantity || 1) / 2).toFixed(2)} m` : `${Number(l.quantity || 1)} ${Number(l.quantity || 1) === 1 ? 'pc' : 'pcs'}`}</td><td class="c"><span class="pk-box"></span></td></tr>`;
   }).join('');
   const logo = logoDataUri();
   return `<section class="doc pickup">
