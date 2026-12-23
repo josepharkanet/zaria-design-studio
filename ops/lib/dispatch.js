@@ -227,6 +227,7 @@ const ORDER_FIELDS = `
   customAttributes{ key value }
   lineItems(first:100){ nodes{ title quantity
     variant{ barcode sku product{
+      tags
       brandRef: metafield(namespace:"custom",key:"brand"){ reference{ ... on Metaobject{ field(key:"name"){ value } } } }
       brandDesc: metafield(namespace:"global",key:"description_tag"){ value } } }
     originalUnitPriceSet{ shopMoney{ amount } } originalTotalSet{ shopMoney{ amount } } discountedTotalSet{ shopMoney{ amount } }
@@ -300,9 +301,27 @@ function normalize(order, invoiceNo, invoiceDate) {
       // source of truth; deriving it from discountedTotalSet alone misses voucher codes.
       const lineDiscount = allocated > 0 ? allocated : Math.max(0, orig - m(li.discountedTotalSet));
       return { barcode: v.barcode || '', sku: v.sku || '', brand: brandName, title: li.title, quantity: li.quantity,
+        is_fabric: (p.tags || []).includes('Fabric'),
         unit_price: m(li.originalUnitPriceSet), discount: lineDiscount };
     }),
   };
+}
+
+// Metres and pieces are different things, so a single "5.00 Units" across a mixed order
+// says nothing. Each kind is counted in its own unit and the two are printed side by side.
+// Takes either a normalised line (is_fabric/quantity) or a computed one (isFabric/qty).
+function qtySummary(items) {
+  let metres = 0;
+  let pieces = 0;
+  for (const it of items) {
+    const q = Number(it.qty != null ? it.qty : it.quantity || 0);
+    if (it.isFabric === true || it.is_fabric === true) metres += q / 2;
+    else pieces += q;
+  }
+  const parts = [];
+  if (metres > 0) parts.push(`${metres.toFixed(2)} m`);
+  if (pieces > 0) parts.push(`${pieces} ${pieces === 1 ? 'pc' : 'pcs'}`);
+  return parts.join(' + ') || '0';
 }
 
 // ---- invoice + label render ----------------------------------------------
@@ -316,7 +335,15 @@ function computeLine(li) {
   // The Amount column carries the GROSS line, and discounts are taken off once in the totals
   // block. Netting them off here as well made the column sum to the Total while the Subtotal
   // printed beside it was the gross figure, so a discounted invoice could not be added up.
+  // Cloth is cut in half metres, so Shopify counts a 2 m cut as a quantity of four at half
+  // the metre price. That arithmetic is the shop's, not the customer's: an invoice reading
+  // "4.00 x 50.00" matches neither the price on the website (100 / m) nor the length that
+  // was ordered, and it was read as a four-metre order. Both columns are therefore printed
+  // in metres, which multiply out to the same amount: 2.00 m x 100.00 = 200.00.
+  const isFabric = li.is_fabric === true;
   return { barcode: code, brand: li.brand || '', title: li.title || '', qty, unit: Number(li.unit_price || 0), isCharge,
+    isFabric, qtyShown: isFabric ? qty / 2 : qty, qtyUnit: isFabric ? 'm' : (qty === 1 ? 'pc' : 'pcs'),
+    unitShown: isFabric ? Number(li.unit_price || 0) * 2 : Number(li.unit_price || 0),
     discPct: gross0 > 0 ? (Number(li.discount || 0) / gross0) * 100 : 0, gross: gross0, amount };
 }
 
@@ -331,10 +358,10 @@ function renderInvoice(order) {
   const subtotal = lines.reduce((a, l) => a + l.gross, 0) + shipGross;
   const total = subtotal - discTotal;
   const codes = (order.discount_codes || []).join(', ');
-  const totalQty = lines.reduce((a, l) => a + (l.isCharge ? 0 : l.qty), 0);
+  const totalQty = qtySummary(lines.filter((l) => !l.isCharge));
   const sa = order.shipping_address || {};
   const addr = [sa.address1, sa.address2, [sa.city, sa.province].filter(Boolean).join(', '), sa.country, sa.phone].filter(Boolean);
-  const rows = lines.map((l) => `<tr><td class="bc-cell">${l.barcode ? `<svg class="prod-barcode" data-barcode="${esc(l.barcode)}"></svg><span class="bc-num">${esc(l.barcode)}</span>` : ''}</td><td class="desc">${l.brand ? `<span class="li-brand">${esc(l.brand)}</span>` : ''}${esc(l.title)}</td><td class="r">${l.isCharge ? '' : l.qty.toFixed(2)}</td><td class="r">${l.isCharge ? '' : n2(l.unit)}</td><td class="r">${money(l.gross, cur)}</td></tr>`).join('');
+  const rows = lines.map((l) => `<tr><td class="bc-cell">${l.barcode ? `<svg class="prod-barcode" data-barcode="${esc(l.barcode)}"></svg><span class="bc-num">${esc(l.barcode)}</span>` : ''}</td><td class="desc">${l.brand ? `<span class="li-brand">${esc(l.brand)}</span>` : ''}${esc(l.title)}</td><td class="r">${l.isCharge ? '' : `${l.qtyShown.toFixed(2)} <span class="qty-uom">(${l.qtyUnit})</span>`}</td><td class="r">${l.isCharge ? '' : n2(l.unitShown)}</td><td class="r">${money(l.gross, cur)}</td></tr>`).join('');
   const shipRow = shipGross > 0 ? `<tr><td class="mono"></td><td class="desc">Shipping</td><td class="r">1.00</td><td class="r">${n2(shipGross)}</td><td class="r">${money(shipGross, cur)}</td></tr>` : '';
   const logo = logoDataUri();
   return `<section class="doc invoice">
@@ -344,7 +371,7 @@ function renderInvoice(order) {
     <div class="title-box"><div class="title">INVOICE</div>
       <table class="meta"><tr><td>Invoice No</td><th>${esc(order.invoice_no || '')}</th></tr><tr><td>Invoice Date</td><th>${esc(order.invoice_date || '')}</th></tr><tr><td>Order Ref</td><th>${esc(order.name || '')}</th></tr><tr><td>Payment</td><th>${esc(order.payment || '')}</th></tr></table><svg class="barcode inv-barcode" preserveAspectRatio="none" data-barcode="${esc((order.name || '').replace('#', '') || order.invoice_no || '')}"></svg></div>
   </header>
-  <div class="parties"><div class="bill"><div class="lbl">Bill To</div><strong>${esc(sa.name || 'Walk-in Customer')}</strong>${addr.map((x) => `<div>${esc(x)}</div>`).join('')}</div><div class="qty-note">Total Quantity: ${totalQty.toFixed(2)} Units</div></div>
+  <div class="parties"><div class="bill"><div class="lbl">Bill To</div><strong>${esc(sa.name || 'Walk-in Customer')}</strong>${addr.map((x) => `<div>${esc(x)}</div>`).join('')}</div><div class="qty-note">Total Quantity: ${totalQty}</div></div>
   <table class="items"><thead><tr><th>Barcode</th><th class="desc">Description</th><th class="r">Qty</th><th class="r">Unit Price</th><th class="r">Amount</th></tr></thead><tbody>${rows}${shipRow}</tbody></table>
   <div class="foot-grid"><div class="words"><div class="lbl">Total amount in words</div><div class="words-val">${esc(amountInWords(total))}</div><div class="inv-note">This is a system-generated invoice and requires no signature.<br>For terms &amp; conditions, visit ${esc(COMPANY.web)}/terms</div></div>
     <table class="totals">${discTotal > 0.004 ? `<tr><td>Subtotal</td><th>${money(subtotal, cur)}</th></tr><tr class="disc"><td>Discount${codes ? ` <span class="disc-code">${esc(codes)}</span>` : ''}</td><th>&minus;${money(discTotal, cur)}</th></tr>` : ''}<tr class="grand"><td>Total</td><th>${money(total, cur)}</th></tr></table></div>
@@ -357,7 +384,8 @@ function renderLabel(order) {
   const sa = order.shipping_address || {};
   const addr = [sa.address1, sa.address2, [sa.city, sa.province].filter(Boolean).join(', '), sa.country].filter(Boolean);
   const cod = order.cod_amount ? money(order.cod_amount, order.currency || 'AED') : '';
-  const itemCount = (order.line_items || []).reduce((a, l) => a + Number(l.quantity || 1), 0);
+  // A length of cloth is one cut in the parcel, whatever its half-metre count says.
+  const itemCount = (order.line_items || []).reduce((a, l) => a + (l.is_fabric ? 1 : Number(l.quantity || 1)), 0);
   const barcodeVal = (order.name || '').replace('#', '') || '';
   const logo = logoDataUri();
   return `<section class="doc label">
@@ -376,14 +404,14 @@ function renderPickupSlip(order) {
     const code = li.barcode || li.sku || '';
     return !(!code && /\b(fee|charge|surcharge|cod|handling|delivery|tip|gratuity)\b/i.test(li.title || ''));
   });
-  const totalQty = items.reduce((a, l) => a + Number(l.quantity || 1), 0);
-  const rows = items.map((l, i) => `<tr><td class="c">${i + 1}</td><td class="pk-brand">${esc(l.brand || '')}</td><td class="desc">${esc(l.title || '')}</td><td class="mono">${esc(l.sku || '')}</td><td class="pk-bc">${l.barcode ? `<svg class="prod-barcode" data-barcode="${esc(l.barcode)}"></svg><span class="bc-num">${esc(l.barcode)}</span>` : (l.sku ? `<span class="bc-num">${esc(l.sku)}</span>` : '')}</td><td class="c pk-qty">${Number(l.quantity || 1)}</td><td class="c"><span class="pk-box"></span></td></tr>`).join('');
+  const totalQty = qtySummary(items);
+  const rows = items.map((l, i) => `<tr><td class="c">${i + 1}</td><td class="pk-brand">${esc(l.brand || '')}</td><td class="desc">${esc(l.title || '')}</td><td class="mono">${esc(l.sku || '')}</td><td class="pk-bc">${l.barcode ? `<svg class="prod-barcode" data-barcode="${esc(l.barcode)}"></svg><span class="bc-num">${esc(l.barcode)}</span>` : (l.sku ? `<span class="bc-num">${esc(l.sku)}</span>` : '')}</td><td class="c pk-qty">${l.is_fabric ? `${(Number(l.quantity || 1) / 2).toFixed(2)} m` : Number(l.quantity || 1)}</td><td class="c"><span class="pk-box"></span></td></tr>`).join('');
   const logo = logoDataUri();
   return `<section class="doc pickup">
   <header class="pk-head">
     <div class="brand">${logo ? `<img class="logo" src="${logo}" alt="Zaria">` : `<div class="wordmark">Zaria</div>`}</div>
     <div class="title-box"><div class="title">PICKUP SLIP</div>
-      <table class="meta"><tr><td>Order</td><th>${esc(order.name || '')}</th></tr><tr><td>Date</td><th>${esc(order.invoice_date || order.created_at || '')}</th></tr><tr><td>Customer</td><th>${esc(sa.name || '')}</th></tr><tr><td>Total</td><th>${totalQty} unit(s)</th></tr>${order.gift_wrap ? '<tr><td>Gift wrap</td><th class="pk-gift">YES</th></tr>' : ''}</table></div>
+      <table class="meta"><tr><td>Order</td><th>${esc(order.name || '')}</th></tr><tr><td>Date</td><th>${esc(order.invoice_date || order.created_at || '')}</th></tr><tr><td>Customer</td><th>${esc(sa.name || '')}</th></tr><tr><td>Total</td><th>${totalQty}</th></tr>${order.gift_wrap ? '<tr><td>Gift wrap</td><th class="pk-gift">YES</th></tr>' : ''}</table></div>
   </header>
   <table class="items pk-items"><thead><tr><th class="c">#</th><th>Brand</th><th class="desc">Product</th><th>SKU</th><th>Barcode</th><th class="c">Qty</th><th class="c">Picked</th></tr></thead><tbody>${rows}</tbody></table>
   <div class="pk-foot"><span>Picked by ______________________</span><span>Checked by ______________________</span><span>${esc(order.name || '')}</span></div>
@@ -807,8 +835,14 @@ async function notifyDispatched(order, awb) {
 async function findExistingQuiqupJob(order) {
   const created = order.created_at || order.createdAt || Date.now();
   const day = 864e5;
+  // `from`/`to` filter on the date the QUIQUP JOB was created, not the date the Shopify
+  // order was placed, and the two can be weeks apart: on 2026-12-23 the connector finally
+  // booked orders going back to 24 November, so every one of those jobs carries today's
+  // date. A window that stopped ten days after the order would have missed them and the
+  // guard would have waved a second booking through. The window therefore always runs to
+  // at least tomorrow.
   const from = new Date(new Date(created).getTime() - 3 * day).toISOString().slice(0, 10);
-  const to = new Date(new Date(created).getTime() + 10 * day).toISOString().slice(0, 10);
+  const to = new Date(Math.max(new Date(created).getTime() + 10 * day, Date.now() + day)).toISOString().slice(0, 10);
   const name = String(order.name || '');
   const bare = name.replace('#', '').trim();
   const wanted = new Set([name, bare, '#' + bare, String(order.id || '')].filter(Boolean).map((x) => x.toLowerCase()));
@@ -1091,6 +1125,8 @@ table.meta th{text-align:right;font-weight:400;padding:3px 0;white-space:nowrap;
 .bill div{font-size:11.5px;color:#444}
 .lbl{font-size:8.5px;letter-spacing:.24em;text-transform:uppercase;color:var(--muted);margin-bottom:6px}
 .qty-note{font-size:8.5px;letter-spacing:.2em;text-transform:uppercase;color:var(--muted);white-space:nowrap}
+/* The unit rides with the figure but must not compete with it. */
+.qty-uom{font-size:.82em;color:var(--muted);letter-spacing:.04em}
 table.items{width:100%;border-collapse:collapse;margin-top:30px}
 table.items thead th{background:none;color:var(--muted);font-weight:400;font-size:8.5px;letter-spacing:.24em;text-transform:uppercase;padding:0 8px 11px;text-align:left;border-bottom:1px solid var(--ink)}
 table.items th.r,table.items td.r{text-align:right}table.items th.c,table.items td.c{text-align:center}
