@@ -354,7 +354,7 @@ function computeLine(li) {
 // the customer reading the invoice. It is the photograph Shopify froze on the order line, so
 // a later change to the product page does not alter a document already issued.
 const linePic = (l) => (l.image ? `<img src="${esc(l.image)}" alt="">` : '');
-const lineCode = (code) => (code ? `<span class="li-code"><svg class="prod-barcode" data-barcode="${esc(code)}"></svg><span class="bc-num">${esc(code)}</span></span>` : '');
+const lineCode = (code) => (code ? `<span class="li-code"><svg class="prod-barcode" preserveAspectRatio="none" data-barcode="${esc(code)}"></svg><span class="bc-num">${esc(code)}</span></span>` : '');
 
 function renderInvoice(order) {
   const cur = order.currency || 'AED';
@@ -482,7 +482,7 @@ function renderPrintPage(order) {
 <div class="tb-actions"><a class="back" href="/dispatch">← Orders</a><button onclick="printSel('invoice')">Print Invoice · A4</button><button onclick="printSel('pickup')">Print Pickup Slip · A4</button><button onclick="printSel('label')">Print Label · A6</button>${order.gift_message ? `<button class="primary" onclick="printSel('card')">Print Card · A6</button>` : ''}<button class="cour primary" onclick="bookCourier(this)">Book Quiqup + Label</button><button class="cour-x" onclick="cancelCourier(this)">Cancel Quiqup</button><button class="cour-l" onclick="printCourierLabel()">Quiqup Label</button><button class="cour-t" onclick="trackCourier()">Track</button></div></div>
 <main class="sheet">${renderInvoice(order)}${renderPickupSlip(order)}${renderLabel(order)}${renderCard(order, true)}</main>
 <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
-<script>document.querySelectorAll('svg.barcode,svg.prod-barcode').forEach(function(el){var p=el.classList.contains('prod-barcode');try{JsBarcode(el,el.getAttribute('data-barcode')||'',{format:'CODE128',displayValue:false,margin:0,height:p?26:54,width:p?1.2:2});}catch(e){}});
+<script>document.querySelectorAll('svg.barcode,svg.prod-barcode').forEach(function(el){var p=el.classList.contains('prod-barcode');try{JsBarcode(el,el.getAttribute('data-barcode')||'',{format:'CODE128',displayValue:false,margin:0,height:p?48:54,width:p?1.8:2});}catch(e){}});
 var docBase=${JSON.stringify(docName)};
 function whenPics(cb){var p=[].slice.call(document.images).filter(function(i){return !i.complete;}),n=p.length,d=false;function fin(){if(!d){d=true;cb();}}if(!n)return cb();p.forEach(function(i){i.onload=i.onerror=function(){if(!--n)fin();};});setTimeout(fin,8000);}
 function printSel(c){var pg=document.getElementById('dynpage')||document.head.appendChild(Object.assign(document.createElement('style'),{id:'dynpage'}));pg.textContent='@page{size:'+(c==='invoice'||c==='pickup'?'A4':c==='card'?'126mm 97mm':'105mm 148mm')+';margin:0}';document.title=docBase+(c==='label'?' - Label':c==='card'?' - Card':c==='pickup'?' - Pickup Slip':'');document.body.classList.add('only-'+c);whenPics(function(){window.print();setTimeout(function(){document.body.classList.remove('only-'+c);document.title=docBase;},300);});}
@@ -730,7 +730,7 @@ function renderBulkPage(orders) {
 <div class="tb-actions"><a class="back" href="/dispatch">← Orders</a><button onclick="printSel('invoice')">Print Invoices · A4</button><button onclick="printSel('label')">Print Labels · A6</button><button class="primary" onclick="printSel('card')">Print Cards · A6</button><button class="cour primary" onclick="bookCourierBulk(this)">Book Quiqup</button><button class="cour-x" onclick="cancelCourierBulk(this)">Cancel Quiqup</button><button class="cour-l" onclick="printCourierLabelBulk()">Quiqup Labels</button></div></div>
 <main class="sheet">${blocks}</main>
 <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
-<script>document.querySelectorAll('svg.barcode,svg.prod-barcode').forEach(function(el){var p=el.classList.contains('prod-barcode');try{JsBarcode(el,el.getAttribute('data-barcode')||'',{format:'CODE128',displayValue:false,margin:0,height:p?26:54,width:p?1.2:2});}catch(e){}});
+<script>document.querySelectorAll('svg.barcode,svg.prod-barcode').forEach(function(el){var p=el.classList.contains('prod-barcode');try{JsBarcode(el,el.getAttribute('data-barcode')||'',{format:'CODE128',displayValue:false,margin:0,height:p?48:54,width:p?1.8:2});}catch(e){}});
 var docBase=${JSON.stringify(docName)};
 function whenPics(cb){var p=[].slice.call(document.images).filter(function(i){return !i.complete;}),n=p.length,d=false;function fin(){if(!d){d=true;cb();}}if(!n)return cb();p.forEach(function(i){i.onload=i.onerror=function(){if(!--n)fin();};});setTimeout(fin,8000);}
 function printSel(c){var pg=document.getElementById('dynpage')||document.head.appendChild(Object.assign(document.createElement('style'),{id:'dynpage'}));pg.textContent='@page{size:'+(c==='invoice'?'A4':c==='card'?'126mm 97mm':'105mm 148mm')+';margin:0}';document.title=docBase+' - '+(c==='invoice'?'Invoices':c==='label'?'Labels':'Cards');document.body.classList.add('only-'+c);whenPics(function(){window.print();setTimeout(function(){document.body.classList.remove('only-'+c);document.title=docBase;},400);});}
@@ -1407,7 +1407,8 @@ table.meta th{text-align:right;font-weight:500;padding:1px 0;white-space:nowrap;
 .qty-uom{font-size:.82em;color:var(--muted);letter-spacing:.04em}
 table.items{width:100%;border-collapse:collapse;margin-top:24px}
 table.items tr{break-inside:avoid}
-table.items .pic{width:88px;padding-left:0}
+/* the gap after the picture is also the white space a scanner needs before the first bar */
+table.items .pic{width:94px;padding-left:0}
 table.items td.pic img{display:block;width:80px;height:auto}
 .li-code{display:block;margin-top:9px}
 table.items thead th{background:none;color:var(--muted);font-weight:500;font-size:11.5px;letter-spacing:.12em;text-transform:uppercase;white-space:nowrap;padding:0 8px 11px;text-align:left;border-bottom:1px solid var(--ink)}
@@ -1451,7 +1452,10 @@ table.totals .disc-code{font-size:10.5px;letter-spacing:.1em}
 svg.barcode{display:block;width:100%;height:56px;margin-top:8px}
 .lbl-barnum{text-align:center;font-variant-numeric:tabular-nums;letter-spacing:.3em;font-size:11px;margin-top:3px;color:var(--muted)}
 svg.inv-barcode{display:block;width:180px;height:38px;margin:16px 0 0 auto;opacity:.9}
-svg.prod-barcode{display:block;width:112px;height:24px;opacity:.9}
+/* Read by a phone camera, so the BARS set the size, not a fixed box: each bar is about half a
+   millimetre and a longer code simply runs wider. Squeezing every code into 112px made the
+   bars of a long one too fine to read. Only the longest codes shrink, to stay in the column. */
+svg.prod-barcode{display:block;height:48px;max-width:100%}
 .bc-num{display:block;font-variant-numeric:tabular-nums;font-size:10.5px;letter-spacing:.08em;color:var(--muted);margin-top:4px}
 
 /* ---- gift card picker (screen only) ---- */
@@ -1494,7 +1498,8 @@ svg.prod-barcode{display:block;width:112px;height:24px;opacity:.9}
 .pickup .brand .logo{margin-bottom:0}
 .pk-items{margin-top:22px}
 table.pk-items td{font-size:16px;padding:12px 8px}
-table.pk-items .pic{width:134px;padding-left:4px}
+table.pk-items .pic{width:140px;padding-left:4px}
+.pickup svg.prod-barcode{height:56px}
 table.pk-items td.pic img{width:122px}
 .pk-n{color:var(--muted)}
 .pk-sku{display:block;font-size:12.5px;color:var(--muted);margin-top:5px}
