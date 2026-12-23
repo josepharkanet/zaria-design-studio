@@ -283,7 +283,7 @@ function normalize(order, invoiceNo, invoiceDate) {
   const giftMsg = (ca.find((a) => a.key === 'Greeting card message') || {}).value || '';
   return {
     id: order.id, name: order.name, email: order.email || order.customer?.email || '', invoice_no: invoiceNo, gift_wrap: giftWrap, gift_message: giftMsg,
-    invoice_date: invoiceDate || fmtDate(order.createdAt), created_at: fmtDate(order.createdAt),
+    invoice_date: invoiceDate || fmtDate(order.createdAt), created_at: fmtDate(order.createdAt), created_iso: order.createdAt || '',
     currency: order.totalPriceSet?.shopMoney?.currencyCode || order.currencyCode || 'AED',
     taxes_included: order.taxesIncluded !== false,
     payment: isCOD ? 'Cash on Delivery' : (prettyGateway(gateways) || order.displayFinancialStatus || ''),
@@ -862,8 +862,25 @@ async function notifyDispatched(order, awb) {
 // Shopify app's own choice of reference is not documented, so several plausible spellings
 // are compared. Treat this as a strong guard, not a guarantee: if that app files a job
 // under a reference none of these match, the duplicate will not be seen.
+// When the order arrives from normalize() its created_at is already printable, DD/MM/YYYY,
+// and new Date('24/11/2026') is an Invalid Date because 24 is read as the month. The guard
+// below called toISOString() on it, which THREW, and the booking route's catch swallowed
+// that silently: the double-booking guard never ran once, and every booking was waved
+// through. Parse the printable form by hand, prefer the raw ISO when it is carried, and
+// only then fall back to now.
+function orderCreatedMs(order) {
+  for (const raw of [order.created_iso, order.createdAt, order.created_at]) {
+    if (!raw) continue;
+    const m = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/.exec(String(raw).trim());
+    if (m) return Date.UTC(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
+    const t = new Date(raw).getTime();
+    if (!Number.isNaN(t)) return t;
+  }
+  return Date.now();
+}
+
 async function findExistingQuiqupJob(order) {
-  const created = order.created_at || order.createdAt || Date.now();
+  const created = orderCreatedMs(order);
   const day = 864e5;
   // `from`/`to` filter on the date the QUIQUP JOB was created, not the date the Shopify
   // order was placed, and the two can be weeks apart: on 2026-12-23 the connector finally
@@ -1094,7 +1111,11 @@ export function mountDispatch(app) {
       if (!/^(1|true|yes)$/i.test(String(req.query.force || ''))) {
         let existing = null;
         try { existing = await findExistingQuiqupJob(norm); }
-        catch { /* a failed lookup must not block dispatch; fall through and book */ }
+        catch (e) {
+          // A failed lookup must not block dispatch, but it must never be invisible again:
+          // a silent throw here is what let a second driver be sent.
+          console.error('[dispatch] double-booking guard failed for ' + norm.name + ':', e.message || e);
+        }
         if (existing) {
           return res.status(409).json({
             error: 'Quiqup already has a job for this order (' + existing.id + (existing.state ? ', ' + existing.state : '') + '), most likely created by the Quiqup Shopify app. Booking again would send a second driver.',
