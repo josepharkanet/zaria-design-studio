@@ -13,11 +13,15 @@ import { parseSoh } from './parseSoh.js';
 import { buildSohTemplate } from './sohTemplate.js';
 import {
   fetchVariantMap, findByCode, resolveLocationId, getLocations,
-  applyInventory, zeroVariants, searchVariants, setVariantQuantity, metresOf,
+  applyInventory, zeroVariants, searchVariants, setVariantQuantity, metresOf, balanceOf, isCloth,
 } from './shopify.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+
+// Every item stops selling when its stock is finished (client, 2026-12-24). It was a choice on
+// the page, and choosing the other way is how a balance went below zero.
+const STOP_AT_ZERO = 'DENY';
 
 export function mountInventory(app) {
   const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024 } });
@@ -39,7 +43,8 @@ export function mountInventory(app) {
     for (const it of items) {
       const v = findByCode(variantMap, it.code);
       if (v) {
-        matched.push({ ...it, variant: v, current: null, willSoldOut: it.qty <= 0,
+        const qty = balanceOf(v, it.qty);
+        matched.push({ ...it, qty, unit: isCloth(v) ? 'm' : '', variant: v, current: null, willSoldOut: qty <= 0,
                        barcode: v.barcode || it.code, productTitle: v.product.title });
       } else {
         unmatched.push({ ...it, barcode: it.code });
@@ -59,6 +64,7 @@ export function mountInventory(app) {
         barcode: v.barcode || '', sku: v.sku || '',
         name: v.product.title, status: v.product.status,
         current: typeof v.inventoryQuantity === 'number' ? metresOf(v, v.inventoryQuantity) : null,
+        unit: isCloth(v) ? 'm' : '',
         tracked: !!v.inventoryItem?.tracked,
       });
     }
@@ -102,13 +108,13 @@ export function mountInventory(app) {
           unmatched: unmatched.length,
           notInSheet: notInSheet.length,
         },
-        sample: matched.slice(0, 25).map((m) => ({ barcode: m.barcode, name: m.productTitle, qty: m.qty })),
+        sample: matched.slice(0, 25).map((m) => ({ barcode: m.barcode, name: m.productTitle, qty: m.qty, unit: m.unit })),
         soldOut: matched.filter((m) => m.willSoldOut).map((m) => ({ barcode: m.barcode, name: m.productTitle })),
         unmatchedSample: unmatched.slice(0, 25),
         // Full list, so every row can be ticked or skipped individually before anything is written.
         notInSheetList: notInSheet.map((n) => ({
           variantId: n.variantId, barcode: n.barcode, sku: n.sku,
-          name: n.name, status: n.status, current: n.current, tracked: n.tracked,
+          name: n.name, status: n.status, current: n.current, unit: n.unit, tracked: n.tracked,
         })),
       });
     } catch (e) {
@@ -120,7 +126,7 @@ export function mountInventory(app) {
   app.post('/api/apply', upload.single('file'), async (req, res) => {
     try {
       if (!req.file) return res.status(400).json({ error: 'No file uploaded.' });
-      const policy = (req.body.policy || 'DENY').toUpperCase() === 'CONTINUE' ? 'CONTINUE' : 'DENY';
+      const policy = STOP_AT_ZERO;
       const { matched, notInSheet, location } = await buildMatch(req.file.buffer, req.body.location);
       const result = await applyInventory(matched, location.id, policy);
 
@@ -166,13 +172,11 @@ export function mountInventory(app) {
     try {
       const { variantId, location } = req.body || {};
       if (!variantId) return res.status(400).json({ error: 'No item chosen.' });
-      // Cloth is counted in metres and may be half of one; everything else is whole pieces.
-      const qty = Math.round(Number(req.body.qty) * 2) / 2;
+      const qty = Number(req.body.qty);
       if (!Number.isFinite(qty) || qty < 0) return res.status(400).json({ error: 'Enter a stock figure of 0 or more.' });
-      const policy = String(req.body.policy || 'DENY').toUpperCase() === 'CONTINUE' ? 'CONTINUE' : 'DENY';
       const loc = await resolveLocationId(location);
-      const out = await setVariantQuantity(variantId, qty, loc.id, policy);
-      res.json({ ok: true, ...out, qty, location: loc.name });
+      const out = await setVariantQuantity(variantId, qty, loc.id, STOP_AT_ZERO);
+      res.json({ ok: true, ...out, location: loc.name });
     } catch (e) { res.status(500).json({ error: String(e.message || e) }); }
   });
 }

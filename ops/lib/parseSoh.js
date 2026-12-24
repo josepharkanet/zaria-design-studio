@@ -98,7 +98,10 @@ export async function parseSoh(buffer) {
     if (/^(grand\s+)?total$|^subtotal$/i.test(code)) continue;
 
     let qty = r[qtyCol];
-    qty = qty === null || qty === undefined || qty === '' ? 0 : Math.round(Number(qty));
+    // As counted, halves and all. What can be sold of it depends on the item, which is not
+    // known until the code is matched: see balanceOf in shopify.js. It was rounded to a whole
+    // number here, which turned 3.5 m of a fabric into 4 (fixed 2026-12-24).
+    qty = qty === null || qty === undefined || qty === '' ? 0 : Number(qty);
     if (!Number.isFinite(qty)) qty = 0;
 
     const name = nameCol !== -1 ? String(r[nameCol] ?? '').trim() : '';

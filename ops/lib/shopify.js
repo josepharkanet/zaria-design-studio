@@ -113,7 +113,23 @@ export function isCloth(v) {
 }
 export function metresOf(v, stored) {
   if (stored == null) return null;
-  return isCloth(v) ? stored / UNITS_PER_METRE : stored;
+  // Nothing on a shelf is less than nothing: a figure below zero is read out as 0.
+  const have = Math.max(0, stored);
+  return isCloth(v) ? have / UNITS_PER_METRE : have;
+}
+
+/**
+ * The balance that can really be sold out of a counted figure: a fabric to the half metre,
+ * anything else to the whole piece, always rounded DOWN and never below zero (client,
+ * 2026-12-24: "no minus stock", "balance stock show as it is"). 3.5 m stays 3.5 m; 2.75 m is
+ * 2.5 m, because the last quarter cannot be cut. What the report shows and what is written
+ * both come from here, so the two cannot disagree.
+ */
+export function balanceOf(v, counted) {
+  const n = Number(counted);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  const per = isCloth(v) ? UNITS_PER_METRE : 1;
+  return Math.floor(n * per + 1e-6) / per;
 }
 
 /** Enable tracking + set inventory policy + set the available quantity for one variant. */
@@ -149,7 +165,7 @@ async function applyOne(v, qty, locationId, policy) {
        inventorySetQuantities(input:$in){ userErrors{ field message } } }`,
     { in: { name: 'available', reason: 'correction', ignoreCompareQuantity: true,
             quantities: [{ inventoryItemId: invItemId, locationId,
-                           quantity: isCloth(v) ? Math.round(qty * UNITS_PER_METRE) : Math.round(qty) }] } }
+                           quantity: Math.round(balanceOf(v, qty) * (isCloth(v) ? UNITS_PER_METRE : 1)) }] } }
   );
   const errs = setRes.inventorySetQuantities.userErrors;
   if (errs && errs.length) throw new Error(errs.map((e) => e.message).join('; '));
@@ -227,7 +243,8 @@ export async function setVariantQuantity(variantId, qty, locationId, policy) {
   const v = data.productVariant;
   if (!v) throw new Error('That item no longer exists.');
   await applyOne(v, qty, locationId, policy);
-  return { title: v.product.title, barcode: v.barcode || '' };
+  // What was written, not what was typed: 2.75 m of a fabric is saved as 2.5 m.
+  return { title: v.product.title, barcode: v.barcode || '', qty: balanceOf(v, qty), unit: isCloth(v) ? 'm' : '' };
 }
 
 /**

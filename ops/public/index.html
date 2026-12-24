@@ -79,10 +79,7 @@
         </div>
         <div>
           <label>When stock is 0</label>
-          <select id="policy">
-            <option value="DENY">Stop selling (Sold Out)</option>
-            <option value="CONTINUE">Keep selling</option>
-          </select>
+          <p class="hint" style="margin-top:0">Every item stops selling and reads "Out of stock" on the shop.</p>
         </div>
       </div>
       <div class="btns">
@@ -176,7 +173,6 @@ function formData() {
   const fd = new FormData();
   fd.append('file', f);
   fd.append('location', $('#location').value);
-  fd.append('policy', $('#policy').value);
   return fd;
 }
 
@@ -214,13 +210,12 @@ async function runReport() {
       <span class="stat"><b>${c.unmatched}</b><span>skipped, not in store</span></span>
       <span class="stat"><b>${c.notInSheet}</b><span>left untouched</span></span>`;
 
-    const policyText = $('#policy').value === 'CONTINUE' ? 'keep selling at 0' : 'stop selling at 0';
     $('#planNote').innerHTML = `Reading <b>${c.sheetRows}</b> rows from the sheet. `
-      + `<b>${c.matched}</b> match your store and will be set to the sheet figure at <b>${esc(j.location.name)}</b>, with tracking turned on and items set to ${policyText}. `
+      + `<b>${c.matched}</b> match your store and will be set to the sheet figure at <b>${esc(j.location.name)}</b>, with tracking turned on and items set to stop selling at 0. `
       + `<b>${c.unmatched}</b> rows are not in your store and are skipped. `
       + `<b>${c.notInSheet}</b> store items are not in the sheet and keep the stock they have now.`;
 
-    fillTable('#sampleTable', j.sample.map((s) => [s.barcode, s.name || '', s.qty]));
+    fillTable('#sampleTable', j.sample.map((s) => [s.barcode, s.name || '', s.qty + (s.unit ? ' ' + s.unit : '')]));
 
     if (j.soldOut.length) {
       $('#soldOutCount').textContent = `(${j.soldOut.length})`;
@@ -249,7 +244,7 @@ async function runReport() {
         tr.innerHTML = `<td><input type="checkbox" class="zchk" data-i="${i}"${draft ? '' : ' checked'} /></td>
           <td>${esc(r.name)}${draft ? ' <span class="tag">Draft</span>' : ''}</td>
           <td class="sub2">${esc(r.barcode || r.sku || '')}</td>
-          <td>${typeof r.current === 'number' ? (r.current > 0 ? '<b>' + r.current + '</b>' : r.current) : '<span class="muted">not tracked</span>'}</td>`;
+          <td>${typeof r.current === 'number' ? (r.current > 0 ? '<b>' + r.current + (r.unit ? ' ' + r.unit : '') + '</b>' : r.current + (r.unit ? ' ' + r.unit : '')) : '<span class="muted">not tracked</span>'}</td>`;
         tb.appendChild(tr);
       });
       tb.querySelectorAll('.zchk').forEach((c) => { c.onchange = () => { c.closest('tr').classList.toggle('zero-off', !c.checked); updateZeroCount(); }; });
@@ -279,9 +274,8 @@ async function runReport() {
 
 // The report is the point of the upload, so run it as soon as a file is chosen.
 $('#file').addEventListener('change', () => { resetReport(); if ($('#file').files[0]) runReport(); });
-// Re-read if the location or sold-out rule changes, since both alter what the report says.
+// Re-read if the location changes, since that alters what the report says.
 $('#location').addEventListener('change', () => { if ($('#file').files[0]) runReport(); });
-$('#policy').addEventListener('change', () => { if ($('#file').files[0]) runReport(); });
 $('#previewBtn').onclick = runReport;
 
 // Nothing is written until the report has been read and agreed to.
@@ -305,7 +299,7 @@ $('#applyBtn').onclick = async () => {
     const r = await fetch('/api/apply', { method:'POST', body: fd });
     const j = await r.json();
     if (j.error) throw new Error(j.error);
-    let out = `Location: ${j.location}\nWhen stock is 0: ${j.policy}\nUpdated: ${j.updated} / ${j.attempted}\n`;
+    let out = `Location: ${j.location}\nWhen stock is 0: stops selling\nUpdated: ${j.updated} / ${j.attempted}\n`;
     if (j.zeroRequested) out += `Set to 0 (not in the sheet): ${j.zeroUpdated} / ${j.zeroRequested}\n`;
     if (j.zeroIgnored) out += `Skipped as no longer in the report: ${j.zeroIgnored}\n`;
     if (j.zeroFailed && j.zeroFailed.length) out += `\nCould not zero (${j.zeroFailed.length}):\n` + j.zeroFailed.map((f) => `  ${f.barcode} ${f.name||''} — ${f.error}`).join('\n') + '\n';
@@ -356,13 +350,14 @@ async function saveOne(btn) {
   try {
     const r = await fetch('/api/set-stock', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ variantId: btn.dataset.id, qty: Number(qty), location: $('#location').value, policy: $('#policy').value }),
+      body: JSON.stringify({ variantId: btn.dataset.id, qty: Number(qty), location: $('#location').value }),
     });
     const j = await r.json();
     if (j.error) throw new Error(j.error);
     btn.textContent = 'Saved'; btn.classList.add('ok');
     const cell = btn.closest('tr').children[1];
-    cell.textContent = j.qty;
+    cell.textContent = j.qty + (j.unit ? ' ' + j.unit : '');
+    $('#q' + btn.dataset.i).value = j.qty;
   } catch (e) { alert('Could not update: ' + e.message); btn.disabled = false; btn.textContent = label; }
 }
 
